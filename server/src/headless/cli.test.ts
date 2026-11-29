@@ -156,3 +156,63 @@ test('--transcript adds the whole discussion to the result', () => {
   assert.ok(!r.stdout.includes('FIXTURE-TURN-3'), '--rounds 2 did not override rounds: 3')
   assert.match(r.stdout, /Will the whole discussion come out\?/)
 })
+
+// --- the flags a script needs: its own store, one line of a batch, its own deadline ---
+
+test('--only runs a single line of a .jsonl batch', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-cli-only-'))
+  const file = join(dir, 'batch.jsonl')
+  const line = (name: string) => JSON.stringify({
+    room: { name }, question: 'q?', agents: [{ name: 'A', persona: 'skeptic', brain: 'claude' }],
+  })
+  writeFileSync(file, [line('first'), line('second')].join('\n') + '\n')
+  const all = run(file, '--dry-run')
+  assert.equal(all.status, 0, all.stderr)
+  assert.match(all.stdout, /first/)
+  assert.match(all.stdout, /second/)
+  const one = run(file, '--dry-run', '--only', '2')
+  assert.equal(one.status, 0, one.stderr)
+  assert.doesNotMatch(one.stdout, /first/, '--only 2 also ran the first line')
+  assert.match(one.stdout, /second/)
+})
+
+test('--only past the end of the file is a usage error that names the count', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-cli-only-'))
+  const file = join(dir, 'batch.jsonl')
+  writeFileSync(file, JSON.stringify({
+    room: { name: 'only-one' }, question: 'q?',
+    agents: [{ name: 'A', persona: 'skeptic', brain: 'claude' }],
+  }) + '\n')
+  const r = run(file, '--dry-run', '--only', '4')
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /has 1 entry/)
+})
+
+test('--data keeps the store in the directory it names', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rs-cli-data-'))
+  const store = join(dir, 'elsewhere')
+  const r = run('examples/conclave.jsonc', '--dry-run', '--data', store)
+  assert.equal(r.status, 0, r.stderr)
+  // The store is opened when db.ts loads, which happens even for a dry run, so the
+  // database proves --data reached the environment before that import.
+  assert.ok(existsSync(join(store, 'roundstorm.db')), `no store created in ${store}`)
+})
+
+test('--turn-timeout below a second is refused rather than silently defaulted', () => {
+  const r = run('examples/conclave.jsonc', '--dry-run', '--turn-timeout', '500')
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /--turn-timeout must be a whole number from 1000/)
+})
+
+test('--max-cost rejects a non-positive amount', () => {
+  const r = run('examples/conclave.jsonc', '--dry-run', '--max-cost', '0')
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /--max-cost must be a positive dollar amount/)
+})
+
+test('--help documents the script-facing flags', () => {
+  const r = run('--help')
+  for (const flag of ['--data', '--only', '--turn-timeout', '--max-cost']) {
+    assert.ok(r.stdout.includes(flag), `${flag} missing from --help`)
+  }
+})

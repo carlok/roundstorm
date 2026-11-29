@@ -159,3 +159,64 @@ test('an unpriced run says its cost is unknown, not that it was free', () => {
   assert.match(renderOutcome(outcome({ costUsd: 0.25, pricedTurns: 3, messages: 3 })), /cost \$0\.250(?! )/)
   assert.match(renderOutcome(outcome({ costUsd: 0.25, pricedTurns: 1, messages: 3 })), /at least \$0\.250 \(1 of 3 turns priced\)/)
 })
+
+// --- --max-cost: the limit has to stop spending, not report it afterwards ---
+
+test('the budget watcher stops a run whose priced turns pass the limit', async () => {
+  const { watchBudget } = await import('./run.ts')
+  const stopped: string[] = []
+  let spent = 0
+  const watcher = watchBudget({
+    limitUsd: 0.05,
+    pollMs: 5,
+    poll: () => [{ deliberationId: 'd1', spentUsd: spent }],
+    stop: id => stopped.push(id),
+  })
+  await new Promise(r => setTimeout(r, 20))
+  assert.deepEqual(stopped, [], 'stopped while still under the limit')
+  spent = 0.06
+  await new Promise(r => setTimeout(r, 25))
+  watcher.close()
+  assert.deepEqual(stopped, ['d1'], 'a run past the limit was not stopped')
+  assert.equal(watcher.stopped(), true)
+})
+
+test('a turn that reports no cost cannot trip the limit', async () => {
+  // Unknown is not zero and not infinity: with nothing priced, `spentUsd` is 0 and the
+  // limit must never bind. This is the whole reason cost is not summed as zero elsewhere.
+  const { watchBudget } = await import('./run.ts')
+  const stopped: string[] = []
+  const watcher = watchBudget({
+    limitUsd: 0.01, pollMs: 5,
+    poll: () => [{ deliberationId: 'd1', spentUsd: 0 }],
+    stop: id => stopped.push(id),
+  })
+  await new Promise(r => setTimeout(r, 25))
+  watcher.close()
+  assert.deepEqual(stopped, [])
+})
+
+test('the batch does not start another experiment once the limit is passed', async () => {
+  const said: string[] = []
+  const ran: string[] = []
+  const runner = async (c: Cfg) => {
+    ran.push(c.room.name)
+    return outcome({ room: { name: c.room.name } as never, costUsd: 0.4, pricedTurns: 2 })
+  }
+  const { outcomes, spentUsd } = await runBatch(
+    [cfg({ room: { name: 'a' } as never }), cfg({ room: { name: 'b' } as never })],
+    runner, line => said.push(line), { maxCostUsd: 0.25 })
+  assert.deepEqual(ran, ['a'], 'started a second experiment after the limit was passed')
+  assert.equal(outcomes.length, 1)
+  assert.equal(spentUsd, 0.4)
+  assert.ok(said.some(l => /past the \$0\.25 limit/.test(l)), said.join('\n'))
+})
+
+test('without a limit every experiment still runs, and the spend is reported', async () => {
+  const runner = async (c: Cfg) => outcome({ room: { name: c.room.name } as never, costUsd: 0.1, pricedTurns: 1 })
+  const { outcomes, spentUsd, pricedTurns } = await runBatch(
+    [cfg({ room: { name: 'a' } as never }), cfg({ room: { name: 'b' } as never })], runner, () => {})
+  assert.equal(outcomes.length, 2)
+  assert.equal(spentUsd, 0.2)
+  assert.equal(pricedTurns, 2)
+})

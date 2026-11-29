@@ -8,6 +8,9 @@
  * code the app runs, driven from a file. It replaces scripts/ask.sh, which
  * needed bash, curl and jq and therefore did not run on Windows at all.
  */
+// Must come first: --data and --turn-timeout have to reach the environment before
+// db.ts and scheduler.ts resolve them into constants at module load.
+import './env-args.ts'
 import { readFileSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
 import { ConfigError, parseExperiments } from './config.ts'
@@ -34,6 +37,11 @@ const USAGE = `roundstorm — run a deliberation from a config file
   --dry-run       validate the file and print the plan without running anything
   --transcript    include the whole discussion, not only the result card
   --rounds <n>    override every experiment's round count (1-20)
+  --data <dir>    keep this run's store in <dir> instead of ROUNDSTORM_DATA
+  --only <n>      run only line n of a .jsonl batch (1-based)
+  --turn-timeout <ms>  per-turn deadline in milliseconds (at least 1000)
+  --max-cost <usd>     stop once priced turns pass this amount. A turn that reports no
+                       cost is unknown, not free, so the limit only binds on priced brains
 
   node dist-server/cli.mjs --list-brains     the brain ids a config may use
   node dist-server/cli.mjs --list-personas   the persona keys a config may use
@@ -45,6 +53,17 @@ Exit codes: 0 concluded · 2 no reliable conclusion (or a conclave that failed)
 interface Options {
   file: string; json: boolean; out?: string; quiet: boolean; dryRun: boolean
   transcript: boolean; rounds?: number
+  data?: string; only?: number; turnTimeoutMs?: number; maxCostUsd?: number
+}
+
+/** A whole number within [min, max], or null after saying what was wrong. */
+function wholeNumber(flag: string, raw: string | undefined, min: number, max: number): number | null {
+  const n = Number(raw)
+  if (!Number.isInteger(n) || n < min || n > max) {
+    process.stderr.write(`${flag} must be a whole number from ${min} to ${max} (got ${JSON.stringify(raw ?? '')})\n`)
+    return null
+  }
+  return n
 }
 
 function parseArgs(argv: string[]): Options | null {
@@ -56,12 +75,39 @@ function parseArgs(argv: string[]): Options | null {
     if (a === '--json') opts.json = true
     else if (a === '--transcript') opts.transcript = true
     else if (a === '--rounds') {
-      const n = Number(args[++i])
-      if (!Number.isInteger(n) || n < 1 || n > 20) {
-        process.stderr.write(`--rounds must be a whole number from 1 to 20 (got ${JSON.stringify(args[i] ?? '')})\n`)
+      const n = wholeNumber('--rounds', args[++i], 1, 20)
+      if (n === null) return null
+      opts.rounds = n
+    }
+    else if (a === '--data') {
+      const dir = args[++i]
+      if (!dir || dir.startsWith('-')) {
+        process.stderr.write('--data needs a directory\n')
         return null
       }
-      opts.rounds = n
+      opts.data = resolve(dir)
+    }
+    else if (a === '--only') {
+      // No upper bound here: it is checked against the file's entry count, which is the
+      // only number that can say whether line n exists.
+      const n = wholeNumber('--only', args[++i], 1, Number.MAX_SAFE_INTEGER)
+      if (n === null) return null
+      opts.only = n
+    }
+    else if (a === '--turn-timeout') {
+      // Below 1000 ms the scheduler's own parseTurnTimeout discards the value and uses
+      // six minutes, which would look like the flag had been honoured when it was not.
+      const n = wholeNumber('--turn-timeout', args[++i], 1_000, 24 * 60 * 60_000)
+      if (n === null) return null
+      opts.turnTimeoutMs = n
+    }
+    else if (a === '--max-cost') {
+      const n = Number(args[++i])
+      if (!Number.isFinite(n) || n <= 0) {
+        process.stderr.write(`--max-cost must be a positive dollar amount (got ${JSON.stringify(args[i] ?? '')})\n`)
+        return null
+      }
+      opts.maxCostUsd = n
     }
     else if (a === '--quiet') opts.quiet = true
     else if (a === '--dry-run') opts.dryRun = true
@@ -116,9 +162,22 @@ async function main(): Promise<number> {
     return 1
   }
 
+  if (opts.only !== undefined) {
+    if (opts.only > configs.length) {
+      process.stderr.write(`--only ${opts.only}: ${opts.file} has ${configs.length} `
+        + `entr${configs.length === 1 ? 'y' : 'ies'}\n`)
+      return 1
+    }
+    configs = [configs[opts.only - 1]]
+  }
+
   if (opts.rounds !== undefined) for (const c of configs) c.rounds = opts.rounds
 
   const say = (line: string) => { if (!opts.quiet) process.stderr.write(`  ${line}\n`) }
+
+  if (opts.data) say(`data: ${opts.data}`)
+  if (opts.turnTimeoutMs) say(`turn deadline: ${opts.turnTimeoutMs} ms`)
+  if (opts.maxCostUsd) say(`cost limit: $${opts.maxCostUsd}`)
 
   if (opts.dryRun) {
     for (const c of configs) {
@@ -140,7 +199,8 @@ async function main(): Promise<number> {
     process.stderr.write(`\ninterrupted: stopped ${stopped} deliberation(s), ended ${killed} brain process(es)\n`)
   })
 
-  const { outcomes, worst } = await runBatch(configs, runExperiment, say)
+  const { outcomes, worst } = await runBatch(configs, runExperiment, say,
+    { maxCostUsd: opts.maxCostUsd })
 
   const rendered = opts.json
     ? JSON.stringify(outcomes.map(o => ({
