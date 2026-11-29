@@ -8,7 +8,7 @@
  */
 import { writeFileSync } from 'node:fs'
 import * as db from '../db.ts'
-import { startDeliberation } from '../deliberation/scheduler.ts'
+import { startDeliberation, stopDeliberation } from '../deliberation/scheduler.ts'
 import { LEVEL_LABEL } from '../deliberation/ledger.ts'
 import { renderCard } from '../deliberation/export.ts'
 import { isResultBody, type Agent, type ResultCard, type Room } from '../types.ts'
@@ -187,21 +187,86 @@ export const levelLabel = (card: ResultCard | null): string =>
   card ? LEVEL_LABEL[card.level] : 'no result'
 
 /**
+ * Stop a running deliberation the moment its priced turns pass a dollar limit.
+ *
+ * Polls instead of hooking the scheduler because a turn's cost only exists after the
+ * brain has answered and the message is stored — there is nothing to observe before that,
+ * and the scheduler has no per-turn budget hook to hand a limit to. `poll` and `stop` are
+ * injected so the watcher can be exercised without a deliberation or a brain.
+ */
+export function watchBudget(opts: {
+  limitUsd: number
+  poll: () => Array<{ deliberationId: string; spentUsd: number }>
+  stop: (deliberationId: string) => void
+  pollMs?: number
+  onStop?: (deliberationId: string, spentUsd: number) => void
+}): { close: () => void; stopped: () => boolean } {
+  let stopped = false
+  const check = () => {
+    if (stopped) return
+    for (const running of opts.poll()) {
+      if (running.spentUsd > opts.limitUsd) {
+        stopped = true
+        opts.onStop?.(running.deliberationId, running.spentUsd)
+        opts.stop(running.deliberationId)
+        return
+      }
+    }
+  }
+  const timer = setInterval(check, opts.pollMs ?? 250)
+  timer.unref?.()          // never keep the process alive for the watcher alone
+  return { close: () => { clearInterval(timer) }, stopped: () => stopped }
+}
+
+/** What the room's running deliberations have cost so far, priced turns only. */
+function runningSpend(roomName: string): Array<{ deliberationId: string; spentUsd: number }> {
+  const room = db.listRooms().find(r => r.name === roomName)
+  if (!room) return []
+  const messages = db.listMessages(room.id)
+  return db.listDeliberations(room.id)
+    .filter(d => d.status === 'running')
+    .map(d => ({
+      deliberationId: d.id,
+      spentUsd: sumCost(messages.filter(m => m.authorType === 'agent' && m.deliberationId === d.id)).usd ?? 0,
+    }))
+}
+
+/**
  * Run experiments in order and keep everything that finished.
  *
  * An exception in experiment n used to escape the loop, so results 1..n-1 were
  * never rendered, not even to stdout. A failed experiment is now an outcome like
  * any other (exit 3 for it), and the rest still run.
+ *
+ * With `maxCostUsd`, the batch stops before starting an experiment whose predecessors
+ * already cost more than the limit, and a single experiment is cut short mid-flight once
+ * its priced turns pass the limit. Turns that report no cost are unknown rather than
+ * free, so the limit binds only on brains that price themselves.
  */
 export async function runBatch(
   configs: ExperimentConfig[],
   runner: (cfg: ExperimentConfig, onProgress: (line: string) => void) => Promise<RunOutcome>,
   say: (line: string) => void,
-): Promise<{ outcomes: RunOutcome[]; worst: number }> {
+  opts: { maxCostUsd?: number; pollMs?: number } = {},
+): Promise<{ outcomes: RunOutcome[]; worst: number; spentUsd: number; pricedTurns: number }> {
   const outcomes: RunOutcome[] = []
   let worst = 0
+  let spentUsd = 0
+  let pricedTurns = 0
   for (const [i, cfg] of configs.entries()) {
+    if (opts.maxCostUsd !== undefined && spentUsd > opts.maxCostUsd) {
+      say(`stopping before ${cfg.room.name}: $${spentUsd.toFixed(3)} of priced turns is already `
+        + `past the $${opts.maxCostUsd} limit`)
+      break
+    }
     if (configs.length > 1) say(`experiment ${i + 1} of ${configs.length}: ${cfg.room.name}`)
+    const watcher = opts.maxCostUsd === undefined ? null : watchBudget({
+      limitUsd: opts.maxCostUsd,
+      poll: () => runningSpend(cfg.room.name),
+      stop: stopDeliberation,
+      pollMs: opts.pollMs,
+      onStop: (_id, spent) => say(`cost limit: $${spent.toFixed(3)} of $${opts.maxCostUsd} — stopping this run`),
+    })
     let outcome: RunOutcome
     try {
       outcome = await runner(cfg, say)
@@ -211,12 +276,18 @@ export async function runBatch(
         room: db.listRooms().find(r => r.name === cfg.room.name) ?? ({ name: cfg.room.name } as Room),
         agents: [], card: null, messages: 0, costUsd: null, pricedTurns: 0, failedTurns: 0, ms: 0,
       }
+    } finally {
+      watcher?.close()
     }
     outcomes.push(outcome)
+    if (outcome.costUsd != null) {
+      spentUsd += outcome.costUsd
+      pricedTurns += outcome.pricedTurns
+    }
     say(`${levelLabel(outcome.card)} — ${outcome.messages} turns, ${Math.round(outcome.ms / 1000)}s`)
     worst = Math.max(worst, exitCodeFor(outcome))
   }
-  return { outcomes, worst }
+  return { outcomes, worst, spentUsd: Number(spentUsd.toFixed(4)), pricedTurns }
 }
 
 /** Write the output file, returning a message instead of throwing. */
