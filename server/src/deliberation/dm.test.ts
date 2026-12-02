@@ -47,6 +47,30 @@ test('a DM at a file tier with no working directory is downgraded, not run uncon
   assert.ok(db.listEvents(room.id).some(e => e.type === 'tier.downgraded'))
 })
 
+test('a DM\'s earlier failure notice is not replayed to the agent as its own words', async () => {
+  // The DM keeps its own history, and rendered every non-human line under the
+  // agent's name, so "Solo could not reply: ..." came back as something Solo said.
+  const id = `stub-dm-${n++}`
+  const stub = makeStubBrain({ id })
+  const undo = registerAdapter(stub.adapter)
+  const project = db.createProject(`DM ${n}`)
+  const agent = db.createAgent({
+    name: `Solo-${n}`, role: '', avatarColor: '#000', personaKey: 'skeptic', personaExtra: '',
+    brain: id, model: 'stub-1', tierCeiling: 'research',
+  })
+  const room = db.createRoom(project.id, `dm-${n}`, 'dm', [agent.id], 'research')
+  db.insertMessage({ roomId: room.id, authorType: 'human', body: 'EARLIER-ASK first question' })
+  db.insertMessage({ roomId: room.id, authorType: 'system', authorId: agent.id,
+    body: `${agent.name} could not reply: DM-BOOM-MARK` })
+  const trigger = db.insertMessage({ roomId: room.id, authorType: 'human', body: 'try again?' })
+  await replyInDm(room, trigger)
+  undo()
+
+  const prompt = stub.calls[0].userPrompt
+  assert.ok(prompt.includes('EARLIER-ASK'), 'the conversation so far was not shown at all')
+  assert.ok(!prompt.includes('DM-BOOM-MARK'), 'a failure notice reached the DM prompt')
+})
+
 test('a DM that may touch files is confined to the project directory', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'rs-dm-dir-'))
   const { call } = await dm({ roomTier: 'full', ceiling: 'full', workingDir: dir })

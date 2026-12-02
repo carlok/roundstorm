@@ -19,7 +19,11 @@ export async function replyInDm(room: Room, trigger: Message) {
   if (!adapter) return
 
   const persona = personaByKey(agent.personaKey)
-  const history = db.listMessages(room.id).slice(-30)
+  // System lines are for the reader, as in a deliberation (history.ts): every
+  // non-human line below is shown under the agent's name, so a failure notice
+  // came back to it as something it had said. A fork always opens a room, never
+  // a DM, so there is no fork seed here to keep.
+  const history = db.listMessages(room.id).filter(m => m.authorType !== 'system').slice(-30)
 
   const custom = agent.personaKey === 'custom'
   const systemPrompt = [
