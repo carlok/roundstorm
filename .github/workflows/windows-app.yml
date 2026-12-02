@@ -1,0 +1,159 @@
+name: Windows app
+
+# The Windows desktop app is built here because nobody working on Roundstorm
+# has a Windows machine (see #37). This builds the NSIS installer, installs it
+# silently on the runner, starts the installed app and checks that it really
+# comes up: Node is found, the bundled daemon starts with its token, and (when
+# the runner can show a window) the page reaches the daemon. On a published
+# release the installer is attached to it.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src-tauri/**'
+      - 'web/src/lib/api.ts'
+      - 'server/src/index.ts'
+      - '.github/workflows/windows-app.yml'
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      # Only used on a published release, to attach the installer.
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # On a release, build exactly what was tagged.
+          ref: ${{ github.event_name == 'release' && github.event.release.tag_name || '' }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+      - run: npm ci
+
+      # beforeBuildCommand in tauri.conf.json runs `npm run build` first. The
+      # bundle targets there are the macOS ones; NSIS is asked for here.
+      - name: Build the installer
+        run: npx tauri build --bundles nsis
+
+      - name: Find the installer
+        id: installer
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem src-tauri/target/release/bundle/nsis -Filter *-setup.exe | Select-Object -First 1
+          if (-not $exe) { throw 'no NSIS installer was produced' }
+          "path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
+          "name=$($exe.Name)" >> $env:GITHUB_OUTPUT
+          Write-Host "installer: $($exe.Name) ($([math]::Round($exe.Length / 1MB, 1)) MB)"
+
+      - name: Install it and start the installed app
+        shell: pwsh
+        run: |
+          $before = @(Get-Process node -ErrorAction SilentlyContinue | ForEach-Object Id)
+          "NODE_BEFORE=$($before -join ',')" >> $env:GITHUB_ENV
+
+          # /S is a silent per-user install, the default install mode.
+          Start-Process -FilePath '${{ steps.installer.outputs.path }}' -ArgumentList '/S' -Wait
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Roundstorm", "$env:ProgramFiles\Roundstorm" -Filter *.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -notmatch 'uninstall' } | Select-Object -First 1
+          if (-not $app) { throw 'the installer did not leave an app executable where expected' }
+          Write-Host "installed: $($app.FullName)"
+
+          $p = Start-Process -FilePath $app.FullName -PassThru
+          "APP_PID=$($p.Id)" >> $env:GITHUB_ENV
+
+      - name: The daemon answers, and refuses a request without the token
+        shell: pwsh
+        run: |
+          $log = "$env:LOCALAPPDATA\dev.roundstorm.app\logs\roundstorm-daemon.log"
+          $deadline = (Get-Date).AddSeconds(60)
+          $status = $null
+          while ((Get-Date) -lt $deadline) {
+            try {
+              Invoke-WebRequest -Uri 'http://127.0.0.1:8787/api/memory' -UseBasicParsing -TimeoutSec 5 | Out-Null
+              $status = 200
+            } catch {
+              if ($_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+            }
+            if ($status) { break }
+            Start-Sleep -Seconds 2
+          }
+          if (Test-Path $log) { Write-Host '--- daemon log ---'; Get-Content $log; Write-Host '---' }
+          if ($status -ne 401) {
+            throw "expected 401 from the daemon within 60 s, got '$status': Node not found, the daemon did not start, or it has no token"
+          }
+          Write-Host 'daemon is up and wants its token (401)'
+
+      - name: The page reached the daemon
+        shell: pwsh
+        run: |
+          # This needs the runner to show a WebView2 window. If it cannot, this
+          # is a warning rather than a failure, and the summary says so.
+          $log = "$env:LOCALAPPDATA\dev.roundstorm.app\logs\roundstorm-daemon.log"
+          $deadline = (Get-Date).AddSeconds(45)
+          $line = $null
+          while ((Get-Date) -lt $deadline -and -not $line) {
+            if (Test-Path $log) { $line = Select-String -Path $log -Pattern 'ui connected' | Select-Object -First 1 }
+            if (-not $line) { Start-Sleep -Seconds 2 }
+          }
+          if ($line) {
+            Write-Host $line.Line
+            if ($line.Line -notmatch 'tauri\.localhost') {
+              throw "the page connected from an unexpected origin: $($line.Line)"
+            }
+            "Window check: **passed** (`$($line.Line.Trim())`)" >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            Write-Host '::warning::no "ui connected" line in the daemon log; the runner may not be able to show the window'
+            'Window check: **not confirmed** (no `ui connected` line; the runner may not show WebView2 windows)' >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Quitting leaves no Node behind
+        if: always()
+        shell: pwsh
+        run: |
+          # Close the window the way a user would, so the app's own quit path
+          # (which kills the daemon's whole tree) is what gets tested. Only if
+          # there is no window to close does this fall back to killing the
+          # tree from outside, which proves much less.
+          $graceful = $false
+          $p = if ($env:APP_PID) { Get-Process -Id $env:APP_PID -ErrorAction SilentlyContinue }
+          if ($p) {
+            if ($p.CloseMainWindow()) { $graceful = $p.WaitForExit(20000) }
+            if (-not $graceful) {
+              Write-Host '::warning::the app could not be closed through its window; killed its process tree instead'
+              taskkill /PID $env:APP_PID /T /F 2>$null | Out-Null
+            }
+          }
+          "Quit check: $(if ($graceful) { '**closed through its window**' } else { '**killed from outside** (window close not exercised)' })" >> $env:GITHUB_STEP_SUMMARY
+          Start-Sleep -Seconds 3
+          $before = @($env:NODE_BEFORE -split ',' | Where-Object { $_ })
+          $left = @(Get-Process node -ErrorAction SilentlyContinue | Where-Object { $before -notcontains "$($_.Id)" })
+          if ($left.Count -gt 0) {
+            $left | Format-Table Id, Path | Out-String | Write-Host
+            throw "$($left.Count) node process(es) from the app are still running"
+          }
+          Write-Host 'no stray node processes'
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.installer.outputs.name }}
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error
+
+      - name: Attach the installer to the release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload '${{ github.event.release.tag_name }}' '${{ steps.installer.outputs.path }}' --clobber --repo '${{ github.repository }}'

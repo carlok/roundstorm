@@ -108,7 +108,17 @@ const wss = new WebSocketServer({
 // before the readable message below could be printed.
 wss.on('error', () => {})
 
-wss.on('connection', socket => {
+// Said once per daemon: proof in the log that a window really loaded the page,
+// reached this port and passed the origin and token checks. It is the first line
+// to look for when someone reports a blank window (and what the Windows CI smoke
+// test waits for).
+let uiSeen = false
+
+wss.on('connection', (socket, req) => {
+  if (!uiSeen) {
+    uiSeen = true
+    console.log(`ui connected        (${req.headers.origin ?? 'no origin'})`)
+  }
   const unsubscribe = bus.subscribe(event => {
     if (socket.readyState === socket.OPEN) socket.send(JSON.stringify(event))
   })

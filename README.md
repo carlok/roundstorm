@@ -97,10 +97,11 @@ in a per-platform data directory, overridable with `ROUNDSTORM_DATA`:
 
 ### On Linux and Windows
 
-Run the daemon and use a browser — the command at the top of this section. The
-desktop shell is macOS-only for now, and it is only a window around the same
-server. [`docs/other-platforms.md`](docs/other-platforms.md) has the clone-and-run
-steps and a checklist of what to verify.
+Run the daemon and use a browser — the command at the top of this section. On
+Windows there is also an experimental desktop app (below); on Linux the desktop
+shell is not built, and it would only be a window around the same server.
+[`docs/other-platforms.md`](docs/other-platforms.md) has the clone-and-run steps
+and a checklist of what to verify.
 
 To drive the interface from another machine without installing anything there,
 `ROUNDSTORM_HOST=0.0.0.0` binds beyond loopback. **Set `ROUNDSTORM_TOKEN` when you
@@ -115,6 +116,25 @@ shell while native executables are not, and an over-long prompt is refused with 
 explanation rather than Windows' own error. Those paths are covered by tests that
 pass the platform in, so they are asserted rather than assumed — but nobody has
 run this on Windows yet, and the first real attempt will find something.
+
+### On Windows, as an app (experimental)
+
+Each release from 0.3.0 has a `Roundstorm_<version>_x64-setup.exe`. It is built
+and smoke-tested on GitHub's Windows runner (install, start, the daemon answers,
+quit leaves nothing running), but **nobody has used it on a real Windows machine
+yet**. Reports are welcome on
+[#37](https://github.com/carlok/roundstorm/issues/37), working or not.
+
+- **Install Node 22.16 or newer first** — the app does not bundle it:
+  `winget install OpenJS.NodeJS.LTS`. It looks in `PATH`, Program Files, nvm-windows,
+  Volta, fnm and Scoop; set `ROUNDSTORM_NODE` to a `node.exe` to pick one.
+- **The installer is unsigned**, so SmartScreen will stop it: *More info → Run
+  anyway*. It installs for the current user, no administrator rights needed.
+- **If the window stays empty**, the reason is in
+  `%LOCALAPPDATA%\dev.roundstorm.app\logs\roundstorm-daemon.log`. A healthy start
+  ends with `ui connected (http://tauri.localhost)`.
+- Data lives where the daemon keeps it anyway, `%APPDATA%\Roundstorm`, so the app
+  and a browser on the same daemon see the same rooms.
 
 ### Both at once
 
@@ -132,8 +152,8 @@ Running the full `npm run dev` while the app is open just fails on
 ### As a macOS app
 
 The desktop shell is a convenience, not the product — it draws a window around the
-same daemon. It is macOS-only today; on Linux and Windows run the daemon and use a
-browser, which is the command above.
+same daemon. Release builds exist for macOS and, experimentally, Windows (above); on
+Linux run the daemon and use a browser, which is the command above.
 
 ```bash
 npm run app:build

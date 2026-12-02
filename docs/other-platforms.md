@@ -5,6 +5,9 @@ and the Windows rules are covered by tests, but they are asserted rather than
 observed — the first real attempt will find something. This page is the shortest
 path to finding it.
 
+On Windows there is a third way in, the desktop app (section 3). It is the easiest
+to try and the least proven.
+
 ## Two ways in, and the cheap one first
 
 ### 1. Just use the interface, from the Mac's daemon
@@ -42,12 +45,34 @@ node dist-server/index.mjs        # then open http://127.0.0.1:8787
 ```
 
 Needs **Node 22.16 or newer** — storage is `node:sqlite`, which landed in 22.5, lost its `--experimental-sqlite` flag in 22.13, and only gained the `backup()` function this app's backup button uses in 22.16.
-Nothing else: no Rust, no WebKitGTK, no WebView2. The desktop shell is macOS-only
-and is not involved.
+Nothing else: no Rust, no WebKitGTK, no WebView2. The desktop shell is not involved.
 
 At least one brain has to be installed and logged in, or the rooms will run and
 every agent will report that it could not answer. All four are available on both
 platforms: `claude`, `codex`, `agy`, `cursor-agent`.
+
+### 3. Windows: the desktop app (experimental)
+
+Download `Roundstorm_<version>_x64-setup.exe` from the
+[releases](https://github.com/carlok/roundstorm/releases). Install Node 22.16+
+first (`winget install OpenJS.NodeJS.LTS`), since the app runs the daemon with the
+Node you have. The installer is unsigned: SmartScreen → *More info → Run anyway*.
+
+CI builds it on `windows-latest`, installs it silently, starts it, checks that the
+daemon answers and wants its token, and that closing the app leaves no `node.exe`
+behind. What CI cannot check is a person using it, and the brains: the runner has
+no `claude` or `codex` signed in. So for the app, the useful report is:
+
+| # | Check | What a failure means |
+|---|---|---|
+| A | The window shows the interface, not a blank page | Read the log below. No `ui connected` line means the page could not reach the daemon. |
+| B | No console windows flash when it starts or runs | A spawn is missing its no-window flag. |
+| C | The checklist below from step 4 on, inside the app | Same meanings as below. |
+| D | Quitting the app leaves no `node`, `claude` or `codex` in Task Manager | The process-tree kill on quit. |
+
+The log is `%LOCALAPPDATA%\dev.roundstorm.app\logs\roundstorm-daemon.log`.
+Attach it to the report; it holds the daemon's banner (data path, brains found)
+and any reason it could not start, such as Node not being found.
 
 ## What to check, in order
 
