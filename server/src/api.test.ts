@@ -416,3 +416,17 @@ test('a room export is saved as a file, in Markdown or JSON', async () => {
   assert.equal((await post('/api/rooms/nope/export', {})).status, 404)
   delete process.env.ROUNDSTORM_BACKUP_DIR
 })
+
+test('GET /about reports the effective settings, read-only and without the token (#102)', async () => {
+  const res = await fetch(`${origin}/api/about`)
+  assert.equal(res.status, 200)
+  const about = await res.json() as { version: string; node: string; rows: { label: string; value: string; source: string | null }[] }
+  assert.match(about.version, /^\d+\.\d+\.\d+/)
+  assert.equal(about.node, process.version)
+  const data = about.rows.find(r => r.label === 'Data folder')
+  assert.equal(data?.value, db.DATA_PATH)
+  assert.equal(data?.source, 'set') // this file points ROUNDSTORM_DATA at a temp folder
+  assert.ok(about.rows.some(r => r.label === 'Embedder'))
+  // There is nothing to change through the API.
+  assert.equal((await post('/api/about', {})).status, 404)
+})

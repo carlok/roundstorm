@@ -282,6 +282,9 @@ the brains.
 ## Environment variables
 
 Everything has a working default; none of these needs setting for normal use.
+To see the values a running daemon is actually using, and whether it ignored one
+it was given, open the palette (⌘K) and choose *Settings and about this daemon*.
+It also copies them as text for a bug report.
 
 | Variable | Default | What it does |
 |---|---|---|
