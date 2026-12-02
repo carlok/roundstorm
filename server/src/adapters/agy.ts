@@ -1,8 +1,8 @@
 /**
  * Antigravity CLI adapter.
  *
- * `agy` is a multiplexer, not a brain: `agy models` lists Gemini 3.x, Claude
- * Sonnet/Opus and GPT-OSS behind one binary. The registry enumerates it so each
+ * `agy` is a multiplexer, not a brain: `agy models` lists several models behind
+ * one binary (which ones changes; see AGY_KNOWN_MODELS). The registry enumerates it so each
  * model registers as its own brain (plan §4.2) — Gemini-via-agy and
  * Claude-via-agy are different brains from Claude-via-claude, because the
  * harness around the model differs even when the weights do not.
@@ -13,6 +13,20 @@
 import type { AdapterEvent, BrainAdapter, TurnRequest } from './types.ts'
 import { capture, clean, streamProcess, which, type StreamOpts } from './spawn.ts'
 import type { Tier } from '../types.ts'
+
+/**
+ * Model ids confirmed with a signed-in `agy models` and a real call through this
+ * adapter (December 2026; the 3.x ids the examples used are now refused). The
+ * picker falls back to these when `agy models` lists nothing, and the shipped
+ * examples are held to them by a test, so a rename shows up as a failing test
+ * instead of a first run that errors.
+ */
+export const AGY_KNOWN_MODELS: readonly { id: string; label: string }[] = [
+  { id: 'gemini-4-hydrogen-high', label: 'Gemini 4 Hydrogen (High)' },
+  { id: 'gemini-4-hydrogen-xhigh', label: 'Gemini 4 Hydrogen (XHigh)' },
+  { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
+  { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
+]
 
 export const agyAdapter: BrainAdapter = {
   id: 'agy',
@@ -35,7 +49,7 @@ export const agyAdapter: BrainAdapter = {
         return { id: id.trim(), label: (label ?? id).trim() }
       })
       .filter(m => m.id && !m.id.includes(' '))
-    return models.length ? models : [{ id: 'gemini-3.1-pro-high', label: 'Gemini 3.1 Pro (High)' }]
+    return models.length ? models : AGY_KNOWN_MODELS.map(m => ({ ...m }))
   },
 
   run(req, signal) {

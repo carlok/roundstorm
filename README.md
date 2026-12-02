@@ -336,7 +336,7 @@ node dist-server/cli.mjs examples/conclave.jsonc
   "agents": [
     { "name": "Alice", "persona": "mathematician",   "brain": "claude", "model": "claude-haiku-5-5" },
     { "name": "Bruno", "persona": "skeptic",         "brain": "codex" },
-    { "name": "Curie", "persona": "experimentalist", "brain": "agy", "model": "gemini-3.5-flash-low" }
+    { "name": "Curie", "persona": "experimentalist", "brain": "agy", "model": "gemini-4-hydrogen-low" }
   ],
   "question": "…something with two defensible answers…",
   "mode": "conclave",

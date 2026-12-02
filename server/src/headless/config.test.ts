@@ -181,6 +181,20 @@ test('the shipped examples pass the strict rules', () => {
   assert.doesNotThrow(() => parseExperiments(jsonl, true))
 })
 
+test('every agy model the examples name is one confirmed to exist (#90)', async () => {
+  // agy renames its models; an example naming a retired one fails on the first
+  // call, for exactly the person trying it out.
+  const { AGY_KNOWN_MODELS } = await import('../adapters/agy.ts')
+  const known = new Set(AGY_KNOWN_MODELS.map(m => m.id))
+  const named: string[] = []
+  for (const f of ['examples/conclave.jsonc', 'examples/personas.jsonl', 'README.md', 'docs/manual.md']) {
+    const text = readFileSync(new URL(`../../../${f}`, import.meta.url), 'utf8')
+    for (const m of text.matchAll(/"brain"\s*:\s*"agy"[^}]*?"model"\s*:\s*"([^"]+)"/g)) named.push(`${f}: ${m[1]}`)
+  }
+  assert.ok(named.length >= 3, `expected the examples to name agy models, found ${named.length}`)
+  for (const n of named) assert.ok(known.has(n.split(': ')[1]), `${n} is not a known agy model`)
+})
+
 // --- examples in prose are part of the contract ---
 
 test('every experiment example in the docs and the in-app sample validates', async () => {
