@@ -31,6 +31,9 @@ const hasColumn = (db: SqliteDatabase, table: string, column: string): boolean =
   (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[])
     .some(c => c.name === column)
 
+const hasTable = (db: SqliteDatabase, name: string): boolean =>
+  !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name=?`).get(name)
+
 const hasIndex = (db: SqliteDatabase, name: string): boolean =>
   !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type='index' AND name=?`).get(name)
 
@@ -61,6 +64,26 @@ export const MIGRATIONS: Migration[] = [
     needed: db => hasColumn(db, 'messages', 'seq') && !hasIndex(db, 'idx_messages_seq'),
     up: db => {
       db.exec('CREATE INDEX IF NOT EXISTS idx_messages_seq ON messages(seq)')
+    },
+  },
+  {
+    version: 3,
+    name: 'rooms.parent_id',
+    // A side room knew where it came from only through a system message and a
+    // room.forked event; citing its result back (#101) needs the link itself.
+    needed: db => hasTable(db, 'rooms') && !hasColumn(db, 'rooms', 'parent_id'),
+    up: db => {
+      db.exec('ALTER TABLE rooms ADD COLUMN parent_id TEXT REFERENCES rooms(id) ON DELETE SET NULL')
+      // Rooms forked before this column existed get their parent back from the
+      // event the fork logged, where that parent still exists.
+      if (hasTable(db, 'events')) {
+        db.exec(`UPDATE rooms SET parent_id = (
+                   SELECT e.room_id FROM events e
+                   WHERE e.type = 'room.forked' AND json_extract(e.payload, '$.child') = rooms.id
+                     AND EXISTS (SELECT 1 FROM rooms p WHERE p.id = e.room_id)
+                   ORDER BY e.id LIMIT 1
+                 ) WHERE parent_id IS NULL`)
+      }
     },
   },
 ]

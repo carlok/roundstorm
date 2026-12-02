@@ -65,6 +65,8 @@ export interface Room {
   tier: Tier
   createdAt: number
   memberIds: string[]
+  /** The room this one was forked from, while that room exists (#101). */
+  parentId: string | null
 }
 
 export interface Project {

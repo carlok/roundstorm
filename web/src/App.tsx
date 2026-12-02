@@ -19,6 +19,7 @@ import { Ask, type AskSpec } from './components/Ask.tsx'
 import { TurnContextSheet } from './components/TurnContextSheet.tsx'
 import { Manual } from './components/Manual.tsx'
 import { About } from './components/About.tsx'
+import { isCitation } from '../../server/src/deliberation/citation.ts'
 import { LoadExperiment } from './components/LoadExperiment.tsx'
 import { copyText, messageToMarkdown, resultToMarkdown, transcriptToMarkdown } from './lib/clipboard.ts'
 import { api, apiUrl } from './lib/api.ts'
@@ -90,6 +91,8 @@ export function App() {
     return null
   }, [flash])
 
+  // A side room's parent, while it exists: its result card offers to cite into it.
+  const parentRoom = rs.room?.parentId ? rs.boot?.rooms.find(r => r.id === rs.room!.parentId) : undefined
   const roster = useMemo(
     () => (rs.room?.memberIds ?? []).map(id => rs.agentById(id)).filter(Boolean) as NonNullable<ReturnType<typeof rs.agentById>>[],
     [rs.room, rs.agentById])
@@ -520,7 +523,18 @@ export function App() {
                     onCopy={c => { void copyText(resultToMarkdown(c)); flash('Result copied') }}
                     onCopyJson={c => { void copyText(JSON.stringify(c, null, 2)); flash('Result copied as JSON') }}
                     onSynthesise={async c => !!await call(`/api/deliberations/${c.deliberationId}/synthesise`,
-                      { method: 'POST' }, 'Could not synthesise')} />
+                      { method: 'POST' }, 'Could not synthesise')}
+                    citeInto={parentRoom ? {
+                      name: parentRoom.name,
+                      onCite: async c => {
+                        const r = await call(`/api/rooms/${rs.roomId}/cite`, {
+                          method: 'POST', headers: { 'content-type': 'application/json' },
+                          body: JSON.stringify({ deliberationId: c.deliberationId }),
+                        }, 'Could not cite the result')
+                        if (r) flash(`Cited into ${parentRoom.name}`)
+                        return !!r
+                      },
+                    } : undefined} />
                 : null
             }
             return item.kind === 'divider' ? (
@@ -663,7 +677,7 @@ export function App() {
       {sheet && rs.room && (
         <StartSheet
           room={rs.room} roster={roster} modes={rs.boot.modes}
-          lastQuestion={[...rs.messages].reverse().find(m => m.authorType === 'human')?.body ?? ''}
+          lastQuestion={[...rs.messages].reverse().find(m => m.authorType === 'human' && !isCitation(m.body))?.body ?? ''}
           preset={preset}
           onClose={() => setSheet(false)}
           onStart={opts => { setSheet(false); void rs.startDeliberation(opts) }}

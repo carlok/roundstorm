@@ -13,6 +13,7 @@ import { adapterIds, listBrainOptions, probeBrains } from './adapters/registry.t
 import { TURN_TIMEOUT_MS, extendDeliberation, interruptDeliberation, resynthesise, startDeliberation, stopDeliberation } from './deliberation/scheduler.ts'
 import { summarise } from './deliberation/ledger.ts'
 import { exportPayload, renderResultMarkdown } from './deliberation/export.ts'
+import { citationBody, isCitation } from './deliberation/citation.ts'
 import { embedderStatus, indexPending, semanticSearch } from './search/embeddings.ts'
 import { compare, createExperiment, reportArm } from './deliberation/personalab.ts'
 import { ConfigError, parseExperiment } from './headless/config.ts'
@@ -342,7 +343,7 @@ export function makeApi() {
       .map(id => db.getMessage(id)).filter(Boolean)
     // The room and its seed message land together, or not at all.
     const child = db.tx(() => {
-      const room = db.createRoom(parent.projectId, name, 'room', memberIds, parent.tier)
+      const room = db.createRoom(parent.projectId, name, 'room', memberIds, parent.tier, parent.id)
       if (seeds.length) {
         const agentName = (id: string | null) => db.getAgent(id ?? '')?.name ?? 'Human'
         db.insertMessage({
@@ -356,6 +357,32 @@ export function makeApi() {
     })
     db.logEvent('room.forked', { roomId: parent.id, payload: { child: child.id, seeds: seeds.length } })
     res.json(child)
+  })
+
+  /**
+   * Cite a side room's result into the room it was forked from (#101). The
+   * citation is the person's own message there, so the parent's agents read it
+   * in their next run; it never becomes that room's default question.
+   */
+  api.post('/rooms/:id/cite', (req, res) => {
+    const room = db.getRoom(req.params.id)
+    if (!room) return res.status(404).json({ error: 'no such room' })
+    const parent = room.parentId ? db.getRoom(room.parentId) : undefined
+    if (!parent) return res.status(409).json({ error: 'this room was not forked from a room that still exists' })
+    const { deliberationId } = req.body ?? {}
+    const card = typeof deliberationId === 'string'
+      ? db.listResults(room.id).find(c => c.deliberationId === deliberationId)
+      : undefined
+    if (!card) return res.status(404).json({ error: 'no result for that run in this room' })
+    const active = db.activeDeliberation(parent.id)
+    const message = db.insertMessage({
+      roomId: parent.id, authorType: 'human', body: citationBody(room.name, card), priority: !!active,
+    })
+    db.logEvent('room.cited', {
+      roomId: parent.id, payload: { from: room.id, deliberationId: card.deliberationId, messageId: message.id },
+    })
+    bus.emit({ type: 'message', message })
+    res.json({ message, parent: { id: parent.id, name: parent.name } })
   })
 
   api.post('/deliberations/:id/interrupt', (req, res) => {
@@ -706,6 +733,7 @@ function currentRun(roomId: string): string | undefined {
 }
 
 function lastHumanMessage(roomId: string): string {
-  const msgs = db.listMessages(roomId).filter(m => m.authorType === 'human')
+  // A cited result is something the person brought in, not a question to run.
+  const msgs = db.listMessages(roomId).filter(m => m.authorType === 'human' && !isCitation(m.body))
   return msgs.length ? msgs[msgs.length - 1].body : ''
 }
