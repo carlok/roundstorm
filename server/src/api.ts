@@ -1,16 +1,16 @@
 import express from 'express'
 import { createReadStream, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as db from './db.ts'
 import { bus } from './bus.ts'
 import { requestAllowed, warnRefused } from './http/origin.ts'
-import { tokenFrom, tokenOk, warnUnauthorised } from './http/auth.ts'
+import { tokenFrom, tokenOk, tokenRequired, warnUnauthorised } from './http/auth.ts'
 import { ALL_PERSONAS } from './deliberation/personas.ts'
-import { MODE_BLURB, MODE_LABEL } from './deliberation/context.ts'
+import { HISTORY_BUDGET_CHARS, MODE_BLURB, MODE_LABEL } from './deliberation/context.ts'
 import { adapterIds, listBrainOptions, probeBrains } from './adapters/registry.ts'
-import { extendDeliberation, interruptDeliberation, resynthesise, startDeliberation, stopDeliberation } from './deliberation/scheduler.ts'
+import { TURN_TIMEOUT_MS, extendDeliberation, interruptDeliberation, resynthesise, startDeliberation, stopDeliberation } from './deliberation/scheduler.ts'
 import { summarise } from './deliberation/ledger.ts'
 import { exportPayload, renderResultMarkdown } from './deliberation/export.ts'
 import { embedderStatus, indexPending, semanticSearch } from './search/embeddings.ts'
@@ -19,6 +19,7 @@ import { ConfigError, parseExperiment } from './headless/config.ts'
 import { setupExperiment } from './headless/run.ts'
 import type { Agent, Mode, Style, Tier } from './types.ts'
 import { TIER_ORDER, isTier } from './types.ts'
+import { daemonVersion, describeSettings, listenHost, listenPort, saveDir } from './settings.ts'
 
 export function makeApi() {
   const api = express.Router()
@@ -178,6 +179,19 @@ export function makeApi() {
   })
 
   api.get('/search/status', async (_req, res) => res.json(await embedderStatus()))
+
+  // What this daemon is running with, read-only (#102). Never the token itself.
+  api.get('/about', async (_req, res) => {
+    const embedder = await embedderStatus()
+    res.json(describeSettings({
+      version: daemonVersion(), node: process.version, platform: `${process.platform} ${process.arch}`,
+      dataPath: db.DATA_PATH, storage: `${db.db.backend} · SQLite ${db.db.sqliteVersion}`,
+      host: listenHost(), port: listenPort(), tokenRequired: tokenRequired(),
+      turnTimeoutMs: TURN_TIMEOUT_MS, historyChars: HISTORY_BUDGET_CHARS,
+      embedUrl: embedder.baseUrl, embedModel: embedder.model, embedReachable: embedder.available,
+      saveDir: saveDir(),
+    }, process.env))
+  })
 
   api.post('/search/index', async (_req, res) => {
     const r = await indexPending()
@@ -683,11 +697,6 @@ function memberCheck(memberIds: unknown): string | null {
   return unknown.length ? `no such agent: ${unknown.join(', ')}` : null
 }
 
-/**
- * Where saved files go: ROUNDSTORM_BACKUP_DIR, else Downloads. Never a caller-
- * supplied path, so a page that can reach the API cannot choose where to write.
- */
-const saveDir = () => process.env.ROUNDSTORM_BACKUP_DIR?.trim() || join(homedir(), 'Downloads')
 
 function currentRun(roomId: string): string | undefined {
   const active = db.activeDeliberation(roomId)

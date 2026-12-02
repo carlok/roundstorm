@@ -18,6 +18,7 @@ import { RoomEditor } from './components/RoomEditor.tsx'
 import { Ask, type AskSpec } from './components/Ask.tsx'
 import { TurnContextSheet } from './components/TurnContextSheet.tsx'
 import { Manual } from './components/Manual.tsx'
+import { About } from './components/About.tsx'
 import { LoadExperiment } from './components/LoadExperiment.tsx'
 import { copyText, messageToMarkdown, resultToMarkdown, transcriptToMarkdown } from './lib/clipboard.ts'
 import { api, apiUrl } from './lib/api.ts'
@@ -48,6 +49,7 @@ export function App() {
   const [ask, setAsk] = useState<AskSpec | null>(null)
   const [contextFor, setContextFor] = useState<Message | null>(null)
   const [manual, setManual] = useState(false)
+  const [about, setAbout] = useState(false)
   const [loadExp, setLoadExp] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -281,6 +283,7 @@ export function App() {
       { id: 'search', label: 'Search this room', hint: '⌘F', run: () => setSearch(true) },
       { id: 'gsearch', label: 'Search every room', hint: '⇧⌘F', run: () => setGlobalSearch(true) },
       { id: 'manual', label: 'How Roundstorm works — the manual', hint: '?', run: () => setManual(true) },
+      { id: 'about', label: 'Settings and about this daemon', hint: 'read-only', run: () => setAbout(true) },
       { id: 'backup', label: 'Back up everything…', hint: 'action',
         run: async () => {
           flash('Backing up…')
@@ -587,6 +590,7 @@ export function App() {
                           onClose={() => setContextFor(null)} />
       )}
       {manual && <Manual onClose={() => setManual(false)} />}
+      {about && <About onClose={() => setAbout(false)} />}
 
       {loadExp && (
         <LoadExperiment

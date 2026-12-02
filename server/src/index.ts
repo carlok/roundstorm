@@ -14,10 +14,9 @@ import { probeBrains } from './adapters/registry.ts'
 import { terminateAll } from './adapters/spawn.ts'
 import { abortAllDeliberations } from './deliberation/scheduler.ts'
 import { DATA_PATH, db, logEvent, reconcileDeliberations } from './db.ts'
+import { isLoopbackHost, listenHost, listenPort } from './settings.ts'
 
-// ROUNDSTORM_PORT is the documented name; PORT stays accepted because the
-// shell and older scripts set it.
-const PORT = Number(process.env.ROUNDSTORM_PORT ?? process.env.PORT ?? 8787)
+const PORT = listenPort()
 
 /**
  * Where to listen. Loopback unless explicitly told otherwise.
@@ -28,8 +27,8 @@ const PORT = Number(process.env.ROUNDSTORM_PORT ?? process.env.PORT ?? 8787)
  * driving the interface from another machine on a trusted network, and it is not
  * something to leave on.
  */
-const HOST = process.env.ROUNDSTORM_HOST ?? '127.0.0.1'
-const isLoopback = HOST === '127.0.0.1' || HOST === 'localhost' || HOST === '::1'
+const HOST = listenHost()
+const isLoopback = isLoopbackHost(HOST)
 
 /** Addresses this machine can be reached on, for the startup banner. */
 function lanUrls(): string[] {
