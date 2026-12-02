@@ -145,7 +145,7 @@ fn spawn_daemon(
         // node:sqlite is still flagged experimental and prints a warning on every
         // launch. It is expected, so it should not look like a fault in the log.
         .arg("--disable-warning=ExperimentalWarning")
-        .arg(entry)
+        .arg(plain_path(entry))
         .env("PORT", PORT)
         // The daemon exits on its own if this process dies without cleaning up
         // — a crash or a force-quit, which no exit handler can catch.
@@ -317,4 +317,52 @@ fn node_version(path: &std::path::Path) -> Option<(u32, u32)> {
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
     Some((major, minor))
+}
+
+/// The entry path as Node can run it.
+///
+/// On Windows, Tauri resolves resources to verbatim paths (`\\?\C:\...`). Node
+/// cannot start a main module from one: resolving it walks the path and dies on
+/// `lstat 'C:'` with EISDIR, so the daemon never comes up and the window stays
+/// empty. That is what the first run on a Windows runner showed. Everywhere else
+/// the path is passed through untouched.
+fn plain_path(path: &std::path::Path) -> std::path::PathBuf {
+    match path.to_str().and_then(strip_verbatim) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path.to_path_buf(),
+    }
+}
+
+/// `\\?\C:\x` → `C:\x`, `\\?\UNC\server\share\x` → `\\server\share\x`. Anything
+/// else, including a verbatim path with no drive or share after the prefix, is
+/// left alone (None).
+fn strip_verbatim(s: &str) -> Option<String> {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{rest}"));
+    }
+    let rest = s.strip_prefix(r"\\?\")?;
+    let b = rest.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| rest.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_verbatim;
+
+    #[test]
+    fn verbatim_paths_become_ones_node_can_run() {
+        assert_eq!(
+            strip_verbatim(r"\\?\C:\Users\a\AppData\Local\Roundstorm\dist-server\index.mjs").as_deref(),
+            Some(r"C:\Users\a\AppData\Local\Roundstorm\dist-server\index.mjs")
+        );
+        assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\rs\index.mjs").as_deref(), Some(r"\\srv\share\rs\index.mjs"));
+    }
+
+    #[test]
+    fn other_paths_are_left_alone() {
+        assert_eq!(strip_verbatim(r"C:\Program Files\Roundstorm\index.mjs"), None);
+        assert_eq!(strip_verbatim("/Applications/Roundstorm.app/Contents/Resources/dist-server/index.mjs"), None);
+        assert_eq!(strip_verbatim(r"\\?\Volume{0b1c}\x"), None);
+        assert_eq!(strip_verbatim(r"\\server\share\x"), None);
+    }
 }
