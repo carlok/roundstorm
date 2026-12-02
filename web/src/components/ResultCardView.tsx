@@ -9,15 +9,18 @@ import { Markdown } from './Markdown.tsx'
  * "conclave failed" are first-class outcomes here, styled as results rather
  * than as errors — an unresolved disagreement is a legitimate research finding.
  */
-export function ResultCardView({ card, onCopy, onCopyJson, onSynthesise }: {
+export function ResultCardView({ card, onCopy, onCopyJson, onSynthesise, citeInto }: {
   card: ResultCard
   onCopy: (c: ResultCard) => void
   onCopyJson?: (c: ResultCard) => void
   /** Ask for a real synthesis of a card no synthesiser wrote (after a Stop). */
   onSynthesise?: (c: ResultCard) => Promise<boolean>
+  /** In a side room: post this result into the room it was forked from (#101). */
+  citeInto?: { name: string; onCite: (c: ResultCard) => Promise<boolean> }
 }) {
   const [open, setOpen] = useState(true)
   const [asked, setAsked] = useState(false)
+  const [cited, setCited] = useState<'no' | 'citing' | 'yes'>('no')
   const tone = card.level === 'conclave_failed' ? 'warn'
     : card.level === 'strong_consensus' || card.level === 'conclave_reached' ? 'good' : 'neutral'
 
@@ -57,6 +60,16 @@ export function ResultCardView({ card, onCopy, onCopyJson, onSynthesise }: {
           <div className="result-actions">
             <button onClick={() => onCopy(card)}>Copy as Markdown</button>
             {onCopyJson && <button onClick={() => onCopyJson(card)}>Copy as JSON</button>}
+            {citeInto && (
+              <button disabled={cited !== 'no'}
+                      title={`Post this result into “${citeInto.name}”, as your message there`}
+                      onClick={() => {
+                        setCited('citing')
+                        void citeInto.onCite(card).then(ok => setCited(ok ? 'yes' : 'no'))
+                      }}>
+                {cited === 'yes' ? `Cited into “${citeInto.name}”` : cited === 'citing' ? 'Citing…' : `Cite into “${citeInto.name}”`}
+              </button>
+            )}
           </div>
         </div>
       )}

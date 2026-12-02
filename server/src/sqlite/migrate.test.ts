@@ -134,3 +134,30 @@ test('a database with messages.seq gets the seq index, once', () => {
   assert.match(plan, /idx_messages_seq/)
   assert.deepEqual(migrate(db).applied, [])
 })
+
+test('rooms get a parent link, recovered from the fork events where the parent still exists (#101)', () => {
+  const db = oldDatabase()
+  db.exec(`
+    CREATE TABLE rooms (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, room_id TEXT, payload TEXT);
+    INSERT INTO rooms (id, name) VALUES ('parent', 'P'), ('side', 'S'), ('stray', 'T'), ('plain', 'Q');
+    INSERT INTO events (type, room_id, payload) VALUES
+      ('room.forked', 'parent', '{"child":"side","seeds":2}'),
+      ('room.forked', 'deleted-room', '{"child":"stray","seeds":0}'),
+      ('room.created', 'plain', '{}');
+  `)
+  migrate(db)
+  assert.ok(columns(db, 'rooms').includes('parent_id'))
+  const parentOf = (id: string) =>
+    (db.prepare('SELECT parent_id AS p FROM rooms WHERE id=?').get(id) as { p: string | null }).p
+  assert.equal(parentOf('side'), 'parent')
+  assert.equal(parentOf('stray'), null, 'a parent that no longer exists must not be linked')
+  assert.equal(parentOf('plain'), null)
+  assert.deepEqual(migrate(db).applied, [])
+})
+
+test('a database with no rooms table yet is not broken by the parent-link migration', () => {
+  const db = oldDatabase()
+  assert.doesNotThrow(() => migrate(db))
+  assert.equal(version(db), MIGRATIONS[MIGRATIONS.length - 1].version)
+})

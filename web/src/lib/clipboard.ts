@@ -1,22 +1,7 @@
-import type { Agent, Message, ResultCard } from '../types.ts'
-import { LEVEL_LABEL } from '../../../server/src/types.ts'
+import type { Agent, Message } from '../types.ts'
 
-export function resultToMarkdown(c: ResultCard): string {
-  const list = (title: string, items: string[]) =>
-    items.length ? `\n### ${title}\n\n${items.map(i => `- ${i}`).join('\n')}\n` : ''
-  return [
-    `## Result — ${LEVEL_LABEL[c.level] ?? c.level}`,
-    c.failureReason ? `\n> ${c.failureReason}\n` : '',
-    `\n### Best current conclusion\n\n${c.conclusion}\n`,
-    c.why ? `\n### Why\n\n${c.why}\n` : '',
-    list('Common ground', c.commonGround),
-    list('Remaining disagreement', c.disagreement),
-    list('Alternative hypotheses', c.alternatives),
-    list('Evidence', c.evidence),
-    list('Unknowns', c.unknowns),
-    list('Recommended next steps', c.nextSteps),
-  ].filter(Boolean).join('')
-}
+// One renderer for "Copy result" and for citing a result into a parent room.
+export { resultToMarkdown } from '../../../server/src/deliberation/citation.ts'
 
 /**
  * Copy semantics matter more here than in an ordinary chat app: people move
