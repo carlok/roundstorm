@@ -25,6 +25,7 @@ const PORT = 45_617
 const ORIGIN = `http://127.0.0.1:${PORT}`
 
 let daemon: ChildProcess
+let daemonOut = ''
 let browser: Browser
 let page: Page
 
@@ -39,8 +40,9 @@ before(async () => {
       ROUNDSTORM_PORT: String(PORT),
       ROUNDSTORM_DATA: mkdtempSync(join(tmpdir(), 'rs-ui-')),
     },
-    stdio: 'ignore',
+    stdio: ['ignore', 'pipe', 'ignore'],
   })
+  daemon.stdout?.on('data', d => { daemonOut += d })
 
   const deadline = Date.now() + 30_000
   for (;;) {
@@ -160,4 +162,13 @@ test('the page does not scroll sideways', async () => {
       .map(el => el.tagName.toLowerCase() + '.' + String(el.className)).slice(0, 5),
   }))
   assert.equal(overflow.doc, 0, `the body scrolls sideways; past the edge: ${overflow.widest.join(', ')}`)
+})
+
+test('the daemon logs the first page that connects, with its origin', async () => {
+  // The line to ask for when someone reports a blank window, and what the
+  // Windows smoke test waits for. The page opens its socket on load.
+  const deadline = Date.now() + 5_000
+  while (!/ui connected/.test(daemonOut) && Date.now() < deadline) await new Promise(r => setTimeout(r, 100))
+  assert.match(daemonOut, new RegExp(`ui connected\\s+\\(${ORIGIN.replace(/[.:/]/g, m => '\\' + m)}\\)`))
+  assert.equal(daemonOut.match(/ui connected/g)?.length, 1, 'it should be said once, not per socket')
 })

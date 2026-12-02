@@ -1,24 +1,26 @@
 import express from 'express'
 import { createReadStream, mkdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import * as db from './db.ts'
 import { bus } from './bus.ts'
 import { requestAllowed, warnRefused } from './http/origin.ts'
-import { tokenFrom, tokenOk, warnUnauthorised } from './http/auth.ts'
+import { tokenFrom, tokenOk, tokenRequired, warnUnauthorised } from './http/auth.ts'
 import { ALL_PERSONAS } from './deliberation/personas.ts'
-import { MODE_BLURB, MODE_LABEL } from './deliberation/context.ts'
+import { HISTORY_BUDGET_CHARS, MODE_BLURB, MODE_LABEL } from './deliberation/context.ts'
 import { adapterIds, listBrainOptions, probeBrains } from './adapters/registry.ts'
-import { extendDeliberation, interruptDeliberation, resynthesise, startDeliberation, stopDeliberation } from './deliberation/scheduler.ts'
+import { TURN_TIMEOUT_MS, extendDeliberation, interruptDeliberation, resynthesise, startDeliberation, stopDeliberation } from './deliberation/scheduler.ts'
 import { summarise } from './deliberation/ledger.ts'
 import { exportPayload, renderResultMarkdown } from './deliberation/export.ts'
+import { citationBody, isCitation } from './deliberation/citation.ts'
 import { embedderStatus, indexPending, semanticSearch } from './search/embeddings.ts'
 import { compare, createExperiment, reportArm } from './deliberation/personalab.ts'
 import { ConfigError, parseExperiment } from './headless/config.ts'
 import { setupExperiment } from './headless/run.ts'
 import type { Agent, Mode, Style, Tier } from './types.ts'
 import { TIER_ORDER, forkSeedBody, isTier } from './types.ts'
+import { daemonVersion, describeSettings, listenHost, listenPort, saveDir } from './settings.ts'
 
 export function makeApi() {
   const api = express.Router()
@@ -179,6 +181,19 @@ export function makeApi() {
 
   api.get('/search/status', async (_req, res) => res.json(await embedderStatus()))
 
+  // What this daemon is running with, read-only (#102). Never the token itself.
+  api.get('/about', async (_req, res) => {
+    const embedder = await embedderStatus()
+    res.json(describeSettings({
+      version: daemonVersion(), node: process.version, platform: `${process.platform} ${process.arch}`,
+      dataPath: db.DATA_PATH, storage: `${db.db.backend} · SQLite ${db.db.sqliteVersion}`,
+      host: listenHost(), port: listenPort(), tokenRequired: tokenRequired(),
+      turnTimeoutMs: TURN_TIMEOUT_MS, historyChars: HISTORY_BUDGET_CHARS,
+      embedUrl: embedder.baseUrl, embedModel: embedder.model, embedReachable: embedder.available,
+      saveDir: saveDir(),
+    }, process.env))
+  })
+
   api.post('/search/index', async (_req, res) => {
     const r = await indexPending()
     db.logEvent('search.indexed', { payload: r })
@@ -329,7 +344,7 @@ export function makeApi() {
       .map(id => db.getMessage(id)).filter(Boolean)
     // The room and its seed message land together, or not at all.
     const child = db.tx(() => {
-      const room = db.createRoom(parent.projectId, name, 'room', memberIds, parent.tier)
+      const room = db.createRoom(parent.projectId, name, 'room', memberIds, parent.tier, parent.id)
       if (seeds.length) {
         const agentName = (id: string | null) => db.getAgent(id ?? '')?.name ?? 'Human'
         db.insertMessage({
@@ -343,6 +358,32 @@ export function makeApi() {
     })
     db.logEvent('room.forked', { roomId: parent.id, payload: { child: child.id, seeds: seeds.length } })
     res.json(child)
+  })
+
+  /**
+   * Cite a side room's result into the room it was forked from (#101). The
+   * citation is the person's own message there, so the parent's agents read it
+   * in their next run; it never becomes that room's default question.
+   */
+  api.post('/rooms/:id/cite', (req, res) => {
+    const room = db.getRoom(req.params.id)
+    if (!room) return res.status(404).json({ error: 'no such room' })
+    const parent = room.parentId ? db.getRoom(room.parentId) : undefined
+    if (!parent) return res.status(409).json({ error: 'this room was not forked from a room that still exists' })
+    const { deliberationId } = req.body ?? {}
+    const card = typeof deliberationId === 'string'
+      ? db.listResults(room.id).find(c => c.deliberationId === deliberationId)
+      : undefined
+    if (!card) return res.status(404).json({ error: 'no result for that run in this room' })
+    const active = db.activeDeliberation(parent.id)
+    const message = db.insertMessage({
+      roomId: parent.id, authorType: 'human', body: citationBody(room.name, card), priority: !!active,
+    })
+    db.logEvent('room.cited', {
+      roomId: parent.id, payload: { from: room.id, deliberationId: card.deliberationId, messageId: message.id },
+    })
+    bus.emit({ type: 'message', message })
+    res.json({ message, parent: { id: parent.id, name: parent.name } })
   })
 
   api.post('/deliberations/:id/interrupt', (req, res) => {
@@ -684,11 +725,6 @@ function memberCheck(memberIds: unknown): string | null {
   return unknown.length ? `no such agent: ${unknown.join(', ')}` : null
 }
 
-/**
- * Where saved files go: ROUNDSTORM_BACKUP_DIR, else Downloads. Never a caller-
- * supplied path, so a page that can reach the API cannot choose where to write.
- */
-const saveDir = () => process.env.ROUNDSTORM_BACKUP_DIR?.trim() || join(homedir(), 'Downloads')
 
 function currentRun(roomId: string): string | undefined {
   const active = db.activeDeliberation(roomId)
@@ -698,6 +734,7 @@ function currentRun(roomId: string): string | undefined {
 }
 
 function lastHumanMessage(roomId: string): string {
-  const msgs = db.listMessages(roomId).filter(m => m.authorType === 'human')
+  // A cited result is something the person brought in, not a question to run.
+  const msgs = db.listMessages(roomId).filter(m => m.authorType === 'human' && !isCitation(m.body))
   return msgs.length ? msgs[msgs.length - 1].body : ''
 }

@@ -6,7 +6,7 @@
  * .mjs with no node_modules beside it.
  */
 import { build } from 'esbuild'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -38,6 +38,11 @@ await build({
       "import { createRequire as __cr } from 'node:module';",
       "const require = __cr(import.meta.url);",
     ].join('\n'),
+  },
+  // The about panel reports it; the bundle cannot read package.json at run time
+  // (see the note on the walk up the directory tree below).
+  define: {
+    __ROUNDSTORM_VERSION__: JSON.stringify(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version),
   },
   logLevel: 'warning',
 })

@@ -446,3 +446,64 @@ test('a room export is saved as a file, in Markdown or JSON', async () => {
   assert.equal((await post('/api/rooms/nope/export', {})).status, 404)
   delete process.env.ROUNDSTORM_BACKUP_DIR
 })
+
+test('GET /about reports the effective settings, read-only and without the token (#102)', async () => {
+  const res = await fetch(`${origin}/api/about`)
+  assert.equal(res.status, 200)
+  const about = await res.json() as { version: string; node: string; rows: { label: string; value: string; source: string | null }[] }
+  assert.match(about.version, /^\d+\.\d+\.\d+/)
+  assert.equal(about.node, process.version)
+  const data = about.rows.find(r => r.label === 'Data folder')
+  assert.equal(data?.value, db.DATA_PATH)
+  assert.equal(data?.source, 'set') // this file points ROUNDSTORM_DATA at a temp folder
+  assert.ok(about.rows.some(r => r.label === 'Embedder'))
+  // There is nothing to change through the API.
+  assert.equal((await post('/api/about', {})).status, 404)
+})
+
+// --- citing a side room's result into its parent (#101) ---
+
+test('a forked room knows its parent, and its result can be cited there', async () => {
+  const parent = room('cite-parent')
+  const forked = await post(`/api/rooms/${parent.id}/fork`, { name: 'cite-side', memberIds: parent.memberIds })
+  assert.equal(forked.status, 200)
+  const side = await forked.json() as { id: string; parentId: string | null }
+  assert.equal(side.parentId, parent.id)
+
+  const d = db.createDeliberation({
+    roomId: side.id, mode: 'deliberation', rounds: 1, style: 'parallel', sealedOpening: false,
+    status: 'complete', currentRound: 1, question: 'q', tier: 'reasoning',
+  } as never)
+  db.saveResult({
+    id: 'card-cite', deliberationId: d.id, roomId: side.id, level: 'majority', createdAt: Date.now(),
+    conclusion: 'Oil whip, not hardening.', why: 'The hysteresis band matches.', commonGround: ['A band exists'],
+    disagreement: [], alternatives: [], evidence: [], unknowns: [], nextSteps: [],
+  } as never)
+
+  assert.equal((await post(`/api/rooms/${side.id}/cite`, { deliberationId: 'nope' })).status, 404)
+  const res = await post(`/api/rooms/${side.id}/cite`, { deliberationId: d.id })
+  assert.equal(res.status, 200)
+  const { message } = await res.json() as { message: { roomId: string; authorType: string; body: string } }
+  assert.equal(message.roomId, parent.id)
+  assert.equal(message.authorType, 'human', 'the parent\'s agents must be able to read it')
+  assert.match(message.body, /^\*\*Cited from the side room “cite-side”\*\*/)
+  assert.match(message.body, /Oil whip, not hardening\./)
+  assert.ok(db.listMessages(parent.id).some(m => m.body === message.body))
+
+  // A citation is not a question: with nothing else said, the parent still has none.
+  const start = await post(`/api/rooms/${parent.id}/deliberations`, { mode: 'deliberation', rounds: 1 })
+  assert.equal(start.status, 400)
+  assert.match((await start.json()).error, /ask a question first/)
+})
+
+test('citing from a room with no parent, or whose parent is gone, is a 409', async () => {
+  const lone = room('cite-lone')
+  assert.equal((await post(`/api/rooms/${lone.id}/cite`, { deliberationId: 'x' })).status, 409)
+
+  const parent = room('cite-gone-parent')
+  const side = await (await post(`/api/rooms/${parent.id}/fork`, { name: 'orphan', memberIds: parent.memberIds })).json() as { id: string }
+  db.deleteRoom(parent.id)
+  assert.equal(db.getRoom(side.id)!.parentId, null, 'deleting the parent should clear the link, not block the delete')
+  assert.equal((await post(`/api/rooms/${side.id}/cite`, { deliberationId: 'x' })).status, 409)
+  assert.equal((await post('/api/rooms/missing/cite', { deliberationId: 'x' })).status, 404)
+})

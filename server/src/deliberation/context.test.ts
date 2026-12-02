@@ -20,7 +20,7 @@ const msg = (id: string, authorId: string, body: string, round: number | null): 
 
 const room: Room = {
   id: 'r1', projectId: 'p1', name: 'Test room', kind: 'room',
-  tier: 'research', createdAt: 0, memberIds: ['a-Alice', 'a-Bruno'],
+  tier: 'research', createdAt: 0, memberIds: ['a-Alice', 'a-Bruno'], parentId: null,
 }
 
 const delib = (over: Partial<Deliberation> = {}): Deliberation => ({

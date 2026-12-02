@@ -72,7 +72,8 @@ CREATE TABLE IF NOT EXISTS rooms (
   name TEXT NOT NULL,
   kind TEXT NOT NULL DEFAULT 'room',
   tier TEXT NOT NULL DEFAULT 'research',
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  parent_id TEXT REFERENCES rooms(id) ON DELETE SET NULL
 );
 
 CREATE TABLE IF NOT EXISTS room_members (
@@ -303,6 +304,7 @@ export function listRooms(): Room[] {
     id: r.id, projectId: r.project_id, name: r.name, kind: r.kind, tier: r.tier,
     createdAt: r.created_at,
     memberIds: members.filter(m => m.room_id === r.id).map(m => m.agent_id),
+    parentId: r.parent_id ?? null,
   }))
 }
 
@@ -317,6 +319,7 @@ export function getRoom(id: string): Room | undefined {
   return {
     id: r.id, projectId: r.project_id, name: r.name, kind: r.kind, tier: r.tier,
     createdAt: r.created_at, memberIds: members.map(m => m.agent_id),
+    parentId: r.parent_id ?? null,
   }
 }
 
@@ -350,12 +353,13 @@ export function unknownAgents(ids: string[]): string[] {
 
 export function createRoom(
   projectId: string, name: string, kind: 'room' | 'dm', memberIds: string[], tier: Tier = 'research',
+  parentId: string | null = null,
 ): Room {
   const id = uid()
   // One transaction: a bad member id used to leave a room row with no members.
   tx(() => {
-    db.prepare(`INSERT INTO rooms (id,project_id,name,kind,tier,created_at)
-                VALUES (?,?,?,?,?,?)`).run(id, projectId, name, kind, tier, now())
+    db.prepare(`INSERT INTO rooms (id,project_id,name,kind,tier,created_at,parent_id)
+                VALUES (?,?,?,?,?,?,?)`).run(id, projectId, name, kind, tier, now(), parentId)
     const ins = db.prepare('INSERT OR IGNORE INTO room_members (room_id,agent_id) VALUES (?,?)')
     for (const m of memberIds) ins.run(id, m)
   })
