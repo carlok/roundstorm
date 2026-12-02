@@ -97,8 +97,7 @@ fn main() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(state) = app.try_state::<Daemon>() {
                     if let Some(mut child) = state.0.lock().unwrap().take() {
-                        let _ = child.kill();
-                        let _ = child.wait();
+                        stop_daemon(&mut child);
                     }
                 }
             }
@@ -140,11 +139,13 @@ fn spawn_daemon(
     let log = std::fs::File::create(log_path)?;
     let errlog = log.try_clone()?;
 
-    Command::new(&node)
+    let mut cmd = Command::new(&node);
+    quiet(&mut cmd);
+    cmd
         // node:sqlite is still flagged experimental and prints a warning on every
         // launch. It is expected, so it should not look like a fault in the log.
         .arg("--disable-warning=ExperimentalWarning")
-        .arg(entry)
+        .arg(plain_path(entry))
         .env("PORT", PORT)
         // The daemon exits on its own if this process dies without cleaning up
         // — a crash or a force-quit, which no exit handler can catch.
@@ -196,19 +197,34 @@ fn which_node() -> Option<std::path::PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// The Node executable's file name on this platform.
+const NODE_EXE: &str = if cfg!(windows) { "node.exe" } else { "node" };
+
 fn node_candidates() -> Vec<std::path::PathBuf> {
-    let mut out: Vec<std::path::PathBuf> = vec![
+    let mut out: Vec<std::path::PathBuf> = Vec::new();
+    platform_node_candidates(&mut out);
+    // A GUI app launched from Finder does not inherit a login shell's PATH, but
+    // check it anyway for the case where it was launched from a terminal. On
+    // Windows a GUI app does inherit PATH, so this is the usual hit there.
+    // split_paths, not split(':'): Windows separates with ';' and its paths
+    // themselves contain ':'.
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            out.push(dir.join(NODE_EXE));
+        }
+    }
+    out.retain(|p| p.exists());
+    out
+}
+
+/// Install locations that a GUI launch would not find through PATH.
+#[cfg(not(windows))]
+fn platform_node_candidates(out: &mut Vec<std::path::PathBuf>) {
+    out.extend([
         "/opt/homebrew/bin/node".into(),
         "/usr/local/bin/node".into(),
         "/usr/bin/node".into(),
-    ];
-    // A GUI app launched from Finder does not inherit a login shell's PATH, but
-    // check it anyway for the case where it was launched from a terminal.
-    if let Ok(path) = std::env::var("PATH") {
-        for dir in path.split(':') {
-            out.push(std::path::Path::new(dir).join("node"));
-        }
-    }
+    ]);
     if let Ok(home) = std::env::var("HOME") {
         for base in [".nvm/versions/node", ".volta/tools/image/node", ".fnm/node-versions"] {
             if let Ok(entries) = std::fs::read_dir(std::path::Path::new(&home).join(base)) {
@@ -220,13 +236,79 @@ fn node_candidates() -> Vec<std::path::PathBuf> {
             }
         }
     }
-    out.retain(|p| p.exists());
-    out
+}
+
+/// Windows install locations: the official installer (and winget), nvm-windows,
+/// Volta, fnm and Scoop. Written without a Windows machine to check against, from
+/// each tool's documented layout; ROUNDSTORM_NODE overrides all of it.
+#[cfg(windows)]
+fn platform_node_candidates(out: &mut Vec<std::path::PathBuf>) {
+    use std::path::PathBuf;
+    let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let versions = |dir: PathBuf, sub: &str, out: &mut Vec<PathBuf>| {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                out.push(e.path().join(sub).join("node.exe"));
+            }
+        }
+    };
+    for k in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Some(p) = env(k) {
+            out.push(p.join("nodejs").join("node.exe"));
+        }
+    }
+    // nvm-windows: the active version through its symlink, and every installed one.
+    if let Some(p) = env("NVM_SYMLINK") {
+        out.push(p.join("node.exe"));
+    }
+    if let Some(p) = env("NVM_HOME").or_else(|| env("APPDATA").map(|a| a.join("nvm"))) {
+        versions(p, "", out);
+    }
+    if let Some(local) = env("LOCALAPPDATA") {
+        versions(local.join("Volta").join("tools").join("image").join("node"), "", out);
+    }
+    if let Some(appdata) = env("APPDATA") {
+        versions(appdata.join("fnm").join("node-versions"), "installation", out);
+    }
+    if let Some(home) = env("USERPROFILE") {
+        out.push(home.join("scoop").join("apps").join("nodejs").join("current").join("node.exe"));
+    }
+}
+
+/// Keep a child from opening a console window. The app is a GUI-subsystem binary
+/// on Windows, so every console program it starts (node, taskkill) would otherwise
+/// flash a window of its own.
+fn quiet(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// Stop the daemon and everything it started. On Windows killing a process does
+/// not touch its children, so the brains (claude, codex, through .cmd shims) would
+/// be left running against the user's account; taskkill /T takes the whole tree.
+fn stop_daemon(child: &mut Child) {
+    #[cfg(windows)]
+    {
+        let mut tk = Command::new("taskkill");
+        quiet(&mut tk);
+        let _ = tk.args(["/PID", &child.id().to_string(), "/T", "/F"])
+            .stdout(Stdio::null()).stderr(Stdio::null()).status();
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 /// Ask a Node binary for its (major, minor). `None` if it will not answer.
 fn node_version(path: &std::path::Path) -> Option<(u32, u32)> {
-    let out = Command::new(path).arg("--version").output().ok()?;
+    let mut cmd = Command::new(path);
+    quiet(&mut cmd);
+    let out = cmd.arg("--version").output().ok()?;
     if !out.status.success() {
         return None;
     }
@@ -235,4 +317,52 @@ fn node_version(path: &std::path::Path) -> Option<(u32, u32)> {
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;
     Some((major, minor))
+}
+
+/// The entry path as Node can run it.
+///
+/// On Windows, Tauri resolves resources to verbatim paths (`\\?\C:\...`). Node
+/// cannot start a main module from one: resolving it walks the path and dies on
+/// `lstat 'C:'` with EISDIR, so the daemon never comes up and the window stays
+/// empty. That is what the first run on a Windows runner showed. Everywhere else
+/// the path is passed through untouched.
+fn plain_path(path: &std::path::Path) -> std::path::PathBuf {
+    match path.to_str().and_then(strip_verbatim) {
+        Some(plain) => std::path::PathBuf::from(plain),
+        None => path.to_path_buf(),
+    }
+}
+
+/// `\\?\C:\x` → `C:\x`, `\\?\UNC\server\share\x` → `\\server\share\x`. Anything
+/// else, including a verbatim path with no drive or share after the prefix, is
+/// left alone (None).
+fn strip_verbatim(s: &str) -> Option<String> {
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        return Some(format!(r"\\{rest}"));
+    }
+    let rest = s.strip_prefix(r"\\?\")?;
+    let b = rest.as_bytes();
+    (b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':').then(|| rest.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_verbatim;
+
+    #[test]
+    fn verbatim_paths_become_ones_node_can_run() {
+        assert_eq!(
+            strip_verbatim(r"\\?\C:\Users\a\AppData\Local\Roundstorm\dist-server\index.mjs").as_deref(),
+            Some(r"C:\Users\a\AppData\Local\Roundstorm\dist-server\index.mjs")
+        );
+        assert_eq!(strip_verbatim(r"\\?\UNC\srv\share\rs\index.mjs").as_deref(), Some(r"\\srv\share\rs\index.mjs"));
+    }
+
+    #[test]
+    fn other_paths_are_left_alone() {
+        assert_eq!(strip_verbatim(r"C:\Program Files\Roundstorm\index.mjs"), None);
+        assert_eq!(strip_verbatim("/Applications/Roundstorm.app/Contents/Resources/dist-server/index.mjs"), None);
+        assert_eq!(strip_verbatim(r"\\?\Volume{0b1c}\x"), None);
+        assert_eq!(strip_verbatim(r"\\server\share\x"), None);
+    }
 }

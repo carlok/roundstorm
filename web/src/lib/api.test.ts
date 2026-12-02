@@ -7,7 +7,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { appendToken, tokenFromHash } from './api.ts'
+import { appendToken, resolveBase, tokenFromHash } from './api.ts'
 
 test('no token leaves a URL alone', () => {
   assert.equal(appendToken('http://127.0.0.1:8787/api/x', null), 'http://127.0.0.1:8787/api/x')
@@ -48,4 +48,18 @@ test('no fragment, or none with a token, yields nothing', () => {
 
 test('a malformed fragment does not throw', () => {
   assert.doesNotThrow(() => tokenFromHash('#token=%E0%A4%A'))
+})
+
+test('the page finds the daemon from wherever it is served', () => {
+  const daemon = 'http://127.0.0.1:8787'
+  // Dev server: relative, the Vite proxy forwards.
+  assert.equal(resolveBase({ protocol: 'http:', host: 'localhost:5273' }), '')
+  // Served by the daemon itself, on any port or over the LAN: relative.
+  assert.equal(resolveBase({ protocol: 'http:', host: '127.0.0.1:8787' }), '')
+  assert.equal(resolveBase({ protocol: 'http:', host: '192.168.1.20:9000' }), '')
+  // Desktop app on macOS and Linux.
+  assert.equal(resolveBase({ protocol: 'tauri:', host: 'localhost' }), daemon)
+  // Desktop app on Windows: http(s)://tauri.localhost looks like any http page.
+  assert.equal(resolveBase({ protocol: 'http:', host: 'tauri.localhost' }), daemon, 'the Windows app would show a blank window')
+  assert.equal(resolveBase({ protocol: 'https:', host: 'tauri.localhost' }), daemon)
 })

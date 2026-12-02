@@ -9,9 +9,17 @@
  */
 const DEV_ORIGINS = ['localhost:5273', '127.0.0.1:5273']
 
-function resolveBase(): string {
-  if (typeof window === 'undefined') return ''
-  const { protocol, host } = window.location
+/**
+ * The desktop app on Windows. WebView2 serves the bundle from
+ * `http(s)://tauri.localhost`, which looks like any http page, so the check
+ * below would have sent every request to Tauri's asset server: the same blank
+ * window as the tauri:// case, on the one platform nobody here can run.
+ */
+const TAURI_WINDOWS_HOST = 'tauri.localhost'
+
+export function resolveBase(loc: { protocol: string; host: string }): string {
+  const { protocol, host } = loc
+  if (host === TAURI_WINDOWS_HOST || host.startsWith(`${TAURI_WINDOWS_HOST}:`)) return 'http://127.0.0.1:8787'
   // Dev server: keep relative so the proxy stays in charge.
   if (protocol.startsWith('http') && DEV_ORIGINS.includes(host)) return ''
   // Served over http by the daemon itself — on whatever port it was given, and
@@ -24,7 +32,7 @@ function resolveBase(): string {
   return 'http://127.0.0.1:8787'
 }
 
-export const API_BASE = resolveBase()
+export const API_BASE = typeof window === 'undefined' ? '' : resolveBase(window.location)
 
 /**
  * Add the daemon's token to a URL as `?token=`.
@@ -107,5 +115,7 @@ export function applyTitlebarInset(): void {
   if (typeof window === 'undefined') return
   const inDesktop = !!(window as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
     || location.protocol === 'tauri:'
-  if (inDesktop) document.documentElement.style.setProperty('--titlebar', '30px')
+  // The traffic lights are a macOS thing; on Windows the window has a normal
+  // title bar and the gap would just be empty space.
+  if (inDesktop && /Mac/.test(navigator.userAgent)) document.documentElement.style.setProperty('--titlebar', '30px')
 }
