@@ -25,6 +25,7 @@ type StubOptions = Parameters<typeof makeStubBrain>[0]
 const { startDeliberation, stopDeliberation, interruptDeliberation, mentions, parseTurnTimeout, resynthesise } =
   await import('./scheduler.ts')
 const { synthesise } = await import('./synthesis.ts')
+const { forkSeedBody, isResultBody } = await import('../types.ts')
 
 const project = db.createProject('Scheduler tests')
 let seq = 0
@@ -306,6 +307,36 @@ test('a second run sees the whole first run, labelled, and no system lines', asy
     'the earlier run\'s second round was hidden from this run\'s first')
   assert.ok(!prompt.includes('BOOM-FAIL'), 'a failure notice reached a prompt')
   assert.ok(!prompt.includes('__result__'), 'a result-card pointer reached a prompt')
+})
+
+test('a forked room\'s seed reaches its agents; failure notices and result pointers still do not', async () => {
+  // The fork route copies the chosen messages in as one system message, and the
+  // history dropped every system message, so a side room's agents started the
+  // discussion without the context it was forked for.
+  const { room: r, stubs, cleanup } = room(['A', 'B'], n =>
+    n === 'B' ? { fail: 'SEED-BOOM' } : { reply: (_c, i) => `SEED-RUN-${i}` })
+  db.insertMessage({
+    roomId: r.id, authorType: 'system',
+    body: forkSeedBody('Main hall', '> **Alice**: SEED-QUOTE-MARK the bearing is underdamped'),
+  })
+  await startDeliberation(deliberation(r.id, { rounds: 1 }))
+  const first = roundCalls(stubs.get('A')!)[0].userPrompt
+  stubs.get('A')!.reset()
+  await startDeliberation(deliberation(r.id, { rounds: 1 }))
+  cleanup()
+
+  // The run left both kinds of system line behind, so their absence below is real.
+  const lines = db.listMessages(r.id).filter(m => m.authorType === 'system')
+  assert.ok(lines.some(m => m.body.includes('SEED-BOOM')), 'the run left no failure notice to exclude')
+  assert.ok(lines.some(m => isResultBody(m.body)), 'the run left no result pointer to exclude')
+
+  for (const prompt of [first, roundCalls(stubs.get('A')!)[0].userPrompt]) {
+    assert.ok(prompt.includes('SEED-QUOTE-MARK'), 'the side room\'s agents never saw what it was forked for')
+    assert.match(prompt, /### Context taken from Main hall/, 'the seed was not labelled as context')
+    assert.ok(!/### Unknown/.test(prompt), 'a system line was rendered under an unknown speaker')
+    assert.ok(!prompt.includes('SEED-BOOM'), 'a failure notice reached a prompt')
+    assert.ok(!prompt.includes('__result__'), 'a result-card pointer reached a prompt')
+  }
 })
 
 test('a turn cut off by the deadline is not stored as an answer, even with text', async () => {

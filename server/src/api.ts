@@ -19,7 +19,7 @@ import { compare, createExperiment, reportArm } from './deliberation/personalab.
 import { ConfigError, parseExperiment } from './headless/config.ts'
 import { setupExperiment } from './headless/run.ts'
 import type { Agent, Mode, Style, Tier } from './types.ts'
-import { TIER_ORDER, isTier } from './types.ts'
+import { TIER_ORDER, forkSeedBody, isTier } from './types.ts'
 import { daemonVersion, describeSettings, listenHost, listenPort, saveDir } from './settings.ts'
 
 export function makeApi() {
@@ -328,7 +328,8 @@ export function makeApi() {
   /**
    * Side room seeded from selected messages (plan §11). The seed is copied in as
    * quoted context so the child room stands on its own, and the parent keeps a
-   * back-link.
+   * back-link. It is a system message, which agents are normally not shown;
+   * `forkSeedBody` gives it the marker that `historyFor` keeps it by.
    */
   api.post('/rooms/:id/fork', (req, res) => {
     const parent = db.getRoom(req.params.id)
@@ -348,9 +349,9 @@ export function makeApi() {
         const agentName = (id: string | null) => db.getAgent(id ?? '')?.name ?? 'Human'
         db.insertMessage({
           roomId: room.id, authorType: 'system',
-          body: `Taken from **${parent.name}**:\n\n` + seeds
+          body: forkSeedBody(parent.name, seeds
             .map(m => `> **${agentName(m!.authorId)}**: ${m!.body.trim().slice(0, 1200)}`)
-            .join('\n>\n'),
+            .join('\n>\n')),
         })
       }
       return room

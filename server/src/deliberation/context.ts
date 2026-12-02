@@ -12,7 +12,7 @@ import type { Agent, Deliberation, Message, Mode, Room } from '../types.ts'
 import { personaByKey } from './personas.ts'
 import { PROMPT_CONTRACT } from './contract.ts'
 import { renderLedger } from './ledger.ts'
-import { conclaveCap } from '../types.ts'
+import { conclaveCap, forkSeedSource } from '../types.ts'
 import { listMemory, listSources } from '../db.ts'
 
 export const MODE_LABEL: Record<Mode, string> = {
@@ -280,9 +280,10 @@ function renderMessage(m: Message, nameOf: (m: Message) => string): string[] {
  *
  * Under the budget the output is the whole transcript, unchanged. Over it, the
  * oldest messages are dropped and one visible marker stands where they were, so
- * the agent knows it is not seeing everything. Two things are never dropped:
- * anything from the most recent round (it is what the agent is answering) and
- * anything a human wrote (their steers outrank the rest). The ledger is rendered
+ * the agent knows it is not seeing everything. Three things are never dropped:
+ * anything from the most recent round (it is what the agent is answering),
+ * anything a human wrote (their steers outrank the rest), and a side room's fork
+ * seed (the messages the researcher chose to open it with). The ledger is rendered
  * separately and still carries every position the omitted messages raised.
  *
  * Only removes. Nothing is added from a round the caller excluded, so round
@@ -294,9 +295,16 @@ export function renderHistoryWithin(
 ): Rendered {
   if (!history.length) return { text: '', omitted: 0 }
   const current = opts.currentDeliberationId
-  const nameOf = (m: Message) =>
-    m.authorType === 'human' ? 'Human researcher'
-      : roster.find(a => a.id === m.authorId)?.name ?? 'Unknown'
+  // A side room's fork seed has no author: under the roster lookup it read as
+  // "Unknown". Only a system message can be one, so an agent who happens to
+  // write its opening line keeps their own name.
+  const seedFrom = (m: Message) => m.authorType === 'system' ? forkSeedSource(m.body) : null
+  const nameOf = (m: Message) => {
+    if (m.authorType === 'human') return 'Human researcher'
+    const from = seedFrom(m)
+    if (from != null) return `Context taken from ${from} when this side room was opened`
+    return roster.find(a => a.id === m.authorId)?.name ?? 'Unknown'
+  }
 
   const blocks = history.map(m => renderMessage(m, nameOf).join('\n'))
   const size = (i: number) => blocks[i].length + 1
@@ -309,8 +317,11 @@ export function renderHistoryWithin(
   const inScope = (m: Message) => !current || m.deliberationId === current
   const rounds = history.filter(inScope).map(m => m.round).filter((r): r is number => r != null)
   const newest = rounds.length ? Math.max(...rounds) : null
+  // A fork seed is pinned like a human message: the researcher chose it, and as
+  // the side room's oldest message it would otherwise be the first to go.
   const pinned = (m: Message) =>
-    m.authorType === 'human' || (newest != null && inScope(m) && m.round === newest)
+    m.authorType === 'human' || seedFrom(m) != null
+      || (newest != null && inScope(m) && m.round === newest)
 
   // Dropped messages are not gone without trace: each leaves one line saying who
   // spoke, in which round, with what stance and the gist. That is a fraction of
