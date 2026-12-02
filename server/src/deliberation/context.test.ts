@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { composeContext, modeInstruction } from './context.ts'
-import type { Agent, Deliberation, Message, Room } from '../types.ts'
+import { forkSeedBody, type Agent, type Deliberation, type Message, type Room } from '../types.ts'
 
 const agent = (name: string, personaKey: string): Agent => ({
   id: `a-${name}`, name, role: '', avatarColor: '#000', personaKey, personaExtra: '',
@@ -189,6 +189,29 @@ test('the transcript section stays inside the budget when something can be dropp
   const ctx = compose(long(), budget)
   const t = ctx.sections.find(s => s.name === 'transcript')!
   assert.ok(t.chars <= budget + 400, `transcript was ${t.chars} chars against a ${budget} budget`)
+})
+
+/** The system message a fork writes: first in the side room, outside any run. */
+const seed = (body: string): Message => ({
+  ...msg('seed1', '', forkSeedBody('Main hall', body), null),
+  authorType: 'system', authorId: null, deliberationId: null, stance: null,
+})
+
+test('a fork seed is labelled as context and survives trimming as the oldest message', () => {
+  // It is what the side room was opened to discuss. As the oldest message it was
+  // the first to go once the room grew, and with no author it rendered as "Unknown".
+  const ctx = compose([seed('> **Alice**: SEED-MARK ' + 'z'.repeat(500)), ...long()], 3_000)
+  assert.ok(ctx.userPrompt.includes('SEED-MARK'), 'the fork seed was dropped to save space')
+  assert.match(ctx.userPrompt, /### Context taken from Main hall when this side room was opened \[id: seed1\]/)
+  assert.ok(!ctx.userPrompt.includes('### Unknown'))
+  assert.ok(!ctx.userPrompt.includes('R1-Alice '), 'trimming stopped working around the seed')
+})
+
+test('an agent who writes the seed\'s opening line is still shown under their own name', () => {
+  const echo = msg('e1', 'a-Bruno', forkSeedBody('Main hall', 'ECHO-MARK'), 3)
+  const ctx = compose([echo], 100_000)
+  assert.match(ctx.userPrompt, /### Bruno \[id: e1\]/)
+  assert.ok(!ctx.userPrompt.includes('Context taken from'), 'an agent\'s message was relabelled as fork context')
 })
 
 test('a human message survives even when it is the oldest thing in the room', () => {

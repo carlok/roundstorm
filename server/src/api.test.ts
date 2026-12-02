@@ -16,6 +16,8 @@ import type { Server } from 'node:http'
 process.env.ROUNDSTORM_DATA = mkdtempSync(join(tmpdir(), 'rs-api-'))
 const db = await import('./db.ts')
 const { makeApi } = await import('./api.ts')
+const { historyFor } = await import('./deliberation/history.ts')
+const { composeContext } = await import('./deliberation/context.ts')
 
 let server: Server
 let origin: string
@@ -270,6 +272,34 @@ test('an unknown member id is refused before anything is written', async () => {
   const fork = await post(`/api/rooms/${r.id}/fork`, { name: 'side', memberIds: ['ghost'] })
   assert.equal(fork.status, 400)
   assert.equal(db.listRooms().length, before)
+})
+
+test('a forked room\'s first prompt carries the messages it was forked from', async () => {
+  // The seed is written by this route and kept by historyFor: if the two ever
+  // disagree on its format, the side room's agents lose it again.
+  const parent = room('fork-parent')
+  const agent = db.getAgent(parent.memberIds[0])!
+  const said = db.insertMessage({ roomId: parent.id, authorType: 'agent', authorId: agent.id,
+    body: 'FORK-SEED-MARK the bound is loose' })
+  const asked = db.insertMessage({ roomId: parent.id, authorType: 'human', body: 'FORK-HUMAN-MARK is it tight?' })
+
+  const res = await post(`/api/rooms/${parent.id}/fork`,
+    { name: 'side', memberIds: parent.memberIds, messageIds: [said.id, asked.id] })
+  assert.equal(res.status, 200)
+  const child = await res.json()
+  const d = db.createDeliberation({
+    roomId: child.id, mode: 'deliberation', rounds: 1, style: 'parallel', sealedOpening: false,
+    status: 'running', currentRound: 1, question: 'Is the bound tight?', tier: 'reasoning',
+  } as never)
+
+  const { userPrompt } = composeContext({
+    agent, room: db.getRoom(child.id)!, roster: [agent], deliberation: d, round: 1,
+    history: historyFor(d, 1), steers: [], schemaEnforced: true,
+  })
+  assert.ok(userPrompt.includes('FORK-SEED-MARK') && userPrompt.includes('FORK-HUMAN-MARK'),
+    'the side room\'s agents never saw what it was forked for')
+  assert.match(userPrompt, /### Context taken from fork-parent/)
+  assert.ok(userPrompt.includes(`**${agent.name}**: FORK-SEED-MARK`), 'the quote lost its speaker')
 })
 
 test('a transaction lands all of its writes or none of them', () => {

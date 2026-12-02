@@ -200,6 +200,22 @@ export const LEVEL_LABEL: Record<ConsensusLevel, string> = {
 export const RESULT_PREFIX = '__result__:'
 export const isResultBody = (body: string): boolean => body.startsWith(RESULT_PREFIX)
 
+/**
+ * A side room (`POST /rooms/:id/fork`) opens with one system message quoting the
+ * messages it was forked from. It is the one system line the agents must see:
+ * without it they start the side discussion without the context it was forked
+ * for. The researcher reads the same body, so the marker is its visible first
+ * line, the one forks have always written; rooms forked earlier match too. The
+ * name must not span a line, so a failure notice ("<agent> could not answer:
+ * ...") cannot pass for a seed whatever the agent is called.
+ */
+const FORK_SEED = /^Taken from \*\*(.*?)\*\*:\n/
+export const forkSeedBody = (parentName: string, quoted: string): string =>
+  `Taken from **${parentName}**:\n\n${quoted}`
+/** The parent room's name when `body` is a fork seed, otherwise null. */
+export const forkSeedSource = (body: string): string | null => FORK_SEED.exec(body)?.[1] ?? null
+export const isForkSeed = (body: string): boolean => forkSeedSource(body) !== null
+
 export interface ResultCard {
   id: string
   deliberationId: string
