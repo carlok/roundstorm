@@ -4,6 +4,7 @@ import type { Agent, LogEntry, MemoryCard, Position, Source } from '../types.ts'
 import { Avatar } from './Avatar.tsx'
 import { api, apiUrl } from '../lib/api.ts'
 import { activityFacets, filterActivity, NO_FILTER, type ActivityFilter } from '../lib/activity.ts'
+import { recalledLabel } from '../lib/memory.ts'
 
 type Tab = 'positions' | 'sources' | 'memory' | 'activity'
 
@@ -15,11 +16,13 @@ const OP_MARK: Record<string, string> = {
  * The right pane (plan §2.1). Positions is the tab that matters: it is where a
  * reader sees who actually stands where, without reconstructing it from prose.
  */
-export function Inspector({ positions, sources, roster, roomId, agentById, onCite, onSourcesChanged }: {
+export function Inspector({ positions, sources, roster, roomId, runId, agentById, onCite, onSourcesChanged }: {
   positions: Position[]
   sources: Source[]
   roster: Agent[]
   roomId: string | null
+  /** The run in progress here, if any. Memory reloads when one starts or ends. */
+  runId: string | null
   agentById: (id: string | null) => Agent | null
   onCite: (text: string) => void
   onSourcesChanged: () => void
@@ -94,7 +97,9 @@ export function Inspector({ positions, sources, roster, roomId, agentById, onCit
     void api('/api/memory?status=accepted').then(r => r.json())
       .then(d => setRemembered((d.cards ?? []).filter((c: MemoryCard) => ids.has(c.agentId))))
   }
-  useEffect(loadMemory, [positions.length, roomId, rosterKey])
+  // Proposals and "last recalled" change with every run, but a run that adds no
+  // new position left this list as it was until something else reloaded it.
+  useEffect(loadMemory, [positions.length, roomId, rosterKey, runId])
 
   useEffect(() => {
     if (tab !== 'activity' || !roomId) return
@@ -215,10 +220,11 @@ export function Inspector({ positions, sources, roster, roomId, agentById, onCit
             {remembered.length ? (
               <>
                 <p className="muted inbox-note">
-                  Up to 25 of these go into every prompt in this project. Correct one, or forget it.
+                  Each turn recalls up to 25 of an agent's cards from this project: the ones nearest the question
+                  when the embedder is running, otherwise the newest. Correct one, or forget it.
                 </p>
                 {remembered.map(c => (
-                  <MemCard key={c.id} card={c} agent={agentById(c.agentId)}
+                  <MemCard key={c.id} card={c} agent={agentById(c.agentId)} note={recalledLabel(c.lastUsed)}
                            editing={editing === c.id} onEdit={() => setEditing(c.id)} onCancel={() => setEditing(null)}
                            actions={[
                              { label: 'Save', primary: true, editOnly: true, run: text => review(c.id, 'accepted', text) },
@@ -278,9 +284,11 @@ const Empty = ({ children }: { children: React.ReactNode }) =>
   <p className="muted tab-empty">{children}</p>
 
 /** One memory card, with its actions and an optional inline editor. */
-function MemCard({ card, agent, editing, onEdit, onCancel, actions }: {
+function MemCard({ card, agent, note, editing, onEdit, onCancel, actions }: {
   card: MemoryCard
   agent: Agent | null
+  /** A line under the head, such as when the card was last recalled. */
+  note?: string
   editing: boolean
   onEdit: () => void
   onCancel: () => void
@@ -293,6 +301,7 @@ function MemCard({ card, agent, editing, onEdit, onCancel, actions }: {
         {agent && <Avatar name={agent.name} color={agent.avatarColor} size={16} />}
         <span>{agent?.name ?? '?'}</span>
         <span className="chip">{card.type}</span>
+        {note && <span className="memcard-note">{note}</span>}
       </div>
       {editing
         ? <textarea className="memcard-edit" value={text} rows={3} autoFocus

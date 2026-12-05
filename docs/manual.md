@@ -132,6 +132,18 @@ remain"* and *"No reliable conclusion"* are legitimate outcomes, not failures.
 A grey `unstructured` chip means the agent's reply could not be parsed into
 claims. The message is still shown in full; only the ledger is thinner for it.
 
+### Memory
+
+At the end of a run each agent may propose up to two memory cards. They wait in
+the **Memory** tab until you keep, edit or discard them; nothing is remembered
+without you. A kept card belongs to that agent and that project.
+
+Each turn recalls up to 25 of an agent's kept cards. Within 25, all of them go in.
+Past that, the local embedder picks the ones nearest the room's question; without
+an embedder, the newest go in. The turn's context panel says which happened, and
+each kept card in the Memory tab says when it was last recalled, so a card that
+never comes back is easy to spot and forget.
+
 ## What agents may do
 
 Set per room, capped by each agent's own ceiling, visible in the room header.

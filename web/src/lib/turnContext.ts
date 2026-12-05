@@ -2,6 +2,8 @@
  * "What did Alice see?" — turning the recorded digest of a turn into lines a
  * reader can scan. Pure, so it is tested without a browser.
  */
+import { recallFact } from './memory.ts'
+
 export interface TurnContextResponse {
   context: {
     round?: number; brain?: string; model?: string | null; tier?: string
@@ -9,6 +11,7 @@ export interface TurnContextResponse {
     omittedMessages?: number
     systemPromptBytes?: number; userPromptBytes?: number
     promptDigest?: string; steers?: string[]; dm?: boolean
+    memory?: { recalled: number; of: number; by: string }
   } | null
   outcome: {
     stance?: string; claims?: number; degraded?: boolean; degradeReason?: string
@@ -51,6 +54,8 @@ export function describeTurn(r: TurnContextResponse): ContextLines {
   if (c.omittedMessages) {
     facts.push(`${c.omittedMessages} earlier message${c.omittedMessages === 1 ? '' : 's'} reduced to one line each to fit`)
   }
+  const recall = recallFact(c.memory)
+  if (recall) facts.push(recall)
   if (c.userPromptBytes !== undefined) {
     facts.push(`Prompt ${size((c.systemPromptBytes ?? 0) + c.userPromptBytes)}${c.promptDigest ? ` · digest ${c.promptDigest}` : ''}`)
   }

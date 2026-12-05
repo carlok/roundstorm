@@ -253,7 +253,8 @@ the same structured turns as a hosted one.
 
 Semantic search uses a local embedding model too. Nothing about the search index
 leaves the machine, which is the only way it could be part of a local-first
-notebook.
+notebook. The same model picks which of an agent's kept memory cards a turn
+recalls once there are more than fit (25): the ones nearest the room's question.
 
 ## Configuring researchers and rooms
 
@@ -317,7 +318,7 @@ It also copies them as text for a bug report.
 | `ROUNDSTORM_TURN_TIMEOUT_MS` | `360000` (6 min) | Per-turn deadline, and the synthesiser's. Whole milliseconds, at least 1000; anything else falls back to the default |
 | `ROUNDSTORM_HISTORY_CHARS` | `60000` | Most transcript characters one turn carries before older messages are reduced to one line each (minimum 2000) |
 | `ROUNDSTORM_BACKUP_DIR` | `~/Downloads` | Where **Back up everything** writes |
-| `ROUNDSTORM_EMBED_URL` | `http://127.0.0.1:1234/v1` | OpenAI-compatible embeddings endpoint for semantic search and position de-duplication |
+| `ROUNDSTORM_EMBED_URL` | `http://127.0.0.1:1234/v1` | OpenAI-compatible embeddings endpoint for semantic search, position de-duplication and memory recall |
 | `ROUNDSTORM_EMBED_MODEL` | `text-embedding-nomic-embed-text-v1.5` | Embedding model. Changing it re-indexes; vectors from different models are never compared |
 | `LMSTUDIO_BASE_URL` | `http://127.0.0.1:1234/v1` | LM Studio brain |
 | `OLLAMA_BASE_URL` | `http://127.0.0.1:11434/v1` | Ollama brain |

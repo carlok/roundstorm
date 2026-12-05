@@ -135,8 +135,8 @@ export function describeSettings(f: SettingFacts, env: Env): DaemonAbout {
       env: ['ROUNDSTORM_EMBED_URL', 'ROUNDSTORM_EMBED_MODEL'],
       source: source('ROUNDSTORM_EMBED_URL', 'ROUNDSTORM_EMBED_MODEL'),
       note: f.embedReachable
-        ? 'Reachable. Used for semantic search and to spot positions that say the same thing.'
-        : 'Not reachable, so search is by keyword only and near-duplicate positions are not merged.',
+        ? 'Reachable. Used for semantic search, to spot positions that say the same thing, and to pick the memory cards a turn recalls.'
+        : 'Not reachable, so search is by keyword only, near-duplicate positions are not merged, and turns recall the newest memory cards.',
     },
     {
       label: 'Saved files', value: f.saveDir, env: ['ROUNDSTORM_BACKUP_DIR'], source: source('ROUNDSTORM_BACKUP_DIR'),

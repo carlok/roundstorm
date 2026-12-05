@@ -8,10 +8,11 @@
  * Everything assembled here is recorded so the UI can answer "what did Alice
  * see?" for any message.
  */
-import type { Agent, Deliberation, Message, Mode, Room } from '../types.ts'
+import type { Agent, Deliberation, MemoryCard, Message, Mode, Room } from '../types.ts'
 import { personaByKey } from './personas.ts'
 import { PROMPT_CONTRACT } from './contract.ts'
 import { renderLedger } from './ledger.ts'
+import { RECALL_LIMIT } from './memory.ts'
 import { conclaveCap, forkSeedSource } from '../types.ts'
 import { listMemory, listSources } from '../db.ts'
 
@@ -101,6 +102,8 @@ export function composeContext(args: {
   ownContract?: boolean
   /** Characters of transcript allowed; defaults to HISTORY_BUDGET_CHARS. */
   historyBudget?: number
+  /** The kept cards this turn recalls (see recallMemory); the newest RECALL_LIMIT when absent. */
+  memory?: MemoryCard[]
 }): ComposedContext {
   const { agent, room, roster, deliberation, round, history, steers, schemaEnforced } = args
   const persona = personaByKey(agent.personaKey)
@@ -154,7 +157,8 @@ export function composeContext(args: {
     `Round ${round} of ${deliberation.mode === 'conclave' ? `at most ${conclaveCap(deliberation.rounds)}` : deliberation.rounds}. Style: ${deliberation.style === 'parallel' ? 'parallel (everyone answers at once)' : 'ping-pong (sequential)'}.`,
   ].join('\n'))
 
-  const memory = add('memory', renderMemory(agent, room.projectId))
+  const memory = add('memory', renderMemory(
+    args.memory ?? listMemory({ agentId: agent.id, status: 'accepted', projectId: room.projectId }).slice(0, RECALL_LIMIT)))
   // A sealed round is written blind, and that has to include the ledger: in
   // ping-pong, or in a round 1 repeated after an interrupt, it already holds
   // what peers committed earlier in this very round. Only positions that existed
@@ -207,17 +211,16 @@ If you are abandoning something you argued for earlier, set your stance to "conc
   return { systemPrompt, userPrompt, sections, omittedMessages: rendered.omitted }
 }
 
-/** Accepted cards only. Proposals live in the inbox until a human keeps them. */
 /**
- * What this agent remembers — from this project.
+ * What this agent remembers — accepted cards from this project only.
  *
- * Cards are proposed with `scope: 'project'`, but nothing filtered on it, so an
- * accepted card from any project was injected into every room the agent joined.
- * A conclusion from unrelated work is worse than no memory: it reads as
- * established context and nobody in the room can tell where it came from.
+ * Proposals live in the inbox until a human keeps them. Cards are proposed with
+ * `scope: 'project'`, but nothing filtered on it, so an accepted card from any
+ * project was injected into every room the agent joined. A conclusion from
+ * unrelated work is worse than no memory: it reads as established context and
+ * nobody in the room can tell where it came from.
  */
-function renderMemory(agent: Agent, projectId: string): string {
-  const cards = listMemory({ agentId: agent.id, status: 'accepted', projectId }).slice(0, 25)
+function renderMemory(cards: MemoryCard[]): string {
   if (!cards.length) return ''
   return ['# What you remember from earlier work', '',
     ...cards.map(c => `- [${c.type}] ${c.text}`)].join('\n')

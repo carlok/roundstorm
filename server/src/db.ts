@@ -815,8 +815,20 @@ export const listMemory = (filter: { agentId?: string; status?: string; projectI
   if (filter.agentId) { where.push('agent_id=?'); args.push(filter.agentId) }
   if (filter.status) { where.push('status=?'); args.push(filter.status) }
   if (filter.projectId) { where.push('(project_id=? OR project_id IS NULL)'); args.push(filter.projectId) }
-  const sql = `SELECT * FROM memory_cards ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC`
+  // rowid breaks ties: cards kept in the same millisecond still come newest first.
+  const sql = `SELECT * FROM memory_cards ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, rowid DESC`
   return (db.prepare(sql).all(...args) as any[]).map(toMemory)
+}
+
+/**
+ * Note that these cards went into a prompt. `last_used` existed from the start
+ * but nothing ever wrote it, so the inbox could not say which kept cards an
+ * agent actually recalls and which only sit there.
+ */
+export function touchMemory(ids: string[], at = now()) {
+  if (!ids.length) return
+  const stmt = db.prepare('UPDATE memory_cards SET last_used=? WHERE id=?')
+  for (const id of ids) stmt.run(at, id)
 }
 
 export function setMemoryStatus(id: string, status: MemoryCard['status'], text?: string) {
