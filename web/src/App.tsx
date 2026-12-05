@@ -668,7 +668,7 @@ export function App() {
       {showInspector && (
         <Inspector
           positions={rs.positions} sources={rs.sources} roster={roster}
-          roomId={rs.roomId} agentById={rs.agentById}
+          roomId={rs.roomId} agentById={rs.agentById} runId={rs.active?.id ?? null}
           onCite={t => setDraft(d => `${t}: ` + d)}
           onSourcesChanged={() => void rs.reload()}
         />

@@ -19,6 +19,7 @@ import * as db from '../db.ts'
 import { bus } from '../bus.ts'
 import { getAdapter, schemaFor } from '../adapters/registry.ts'
 import { composeContext } from './context.ts'
+import { recallMemory } from './memory.ts'
 import { applyPositionOps } from './ledger.ts'
 import { runConclave } from './conclave.ts'
 import { synthesise } from './synthesis.ts'
@@ -372,8 +373,10 @@ export async function runTurn(args: {
     })
   }
 
+  const recall = await recallMemory(agent.id, room.projectId, deliberation.question)
   const ctx = composeContext({
     agent, room, roster, deliberation, round, history, steers,
+    memory: recall.cards,
     schemaEnforced: adapter.schemaEnforced,
     ownContract: adapter.promptsOwnContract,
     extraInstruction: args.extraInstruction,
@@ -402,8 +405,10 @@ export async function runTurn(args: {
         .update(ctx.systemPrompt).update('\u0000').update(ctx.userPrompt)
         .digest('hex').slice(0, 16),
       steers: steers.map(s => s.body.slice(0, 2_000)),
+      ...(recall.of ? { memory: { recalled: recall.cards.length, of: recall.of, by: recall.by } } : {}),
     },
   })
+  db.touchMemory(recall.cards.map(c => c.id))
 
   setActivity(room.id, agent.id, 'thinking', 'Thinking', round)
 

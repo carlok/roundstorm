@@ -291,24 +291,39 @@ export interface NearestResult {
 export async function nearest(
   query: string, candidates: { id: string; text: string }[], threshold: number,
 ): Promise<NearestResult> {
-  if (!candidates.length) return { hit: null, available: true }
-  if (!await reachable()) return { hit: null, available: false }
+  const scores = await rank(query, candidates)
+  if (!scores) return { hit: null, available: false }
+  let best: { id: string; score: number } | null = null
+  for (const [id, score] of scores) {
+    if (score >= threshold && (!best || score > best.score)) best = { id, score }
+  }
+  return { hit: best, available: true }
+}
+
+/**
+ * How close each candidate is to `query`, or null when the embedder cannot be
+ * reached. A candidate whose vector did not come back is left out of the map.
+ * Vectors are cached, so asking again about the same texts costs no request.
+ */
+export async function rank(
+  query: string, candidates: { id: string; text: string }[],
+): Promise<Map<string, number> | null> {
+  if (!candidates.length) return new Map()
+  if (!await reachable()) return null
   try {
     const vecs = await embedCached([truncate(query), ...candidates.map(c => truncate(c.text))])
     const qv = vecs[0]
-    if (!qv) return { hit: null, available: false }
-    let best: { id: string; score: number } | null = null
-    for (let i = 0; i < candidates.length; i++) {
+    if (!qv) return null
+    const scores = new Map<string, number>()
+    candidates.forEach((c, i) => {
       const v = vecs[i + 1]
-      if (!v || v.length !== qv.length) continue
+      if (!v || v.length !== qv.length) return
       let dot = 0
       for (let j = 0; j < v.length; j++) dot += v[j] * qv[j]
-      if (dot >= threshold && (!best || dot > best.score)) {
-        best = { id: candidates[i].id, score: dot }
-      }
-    }
-    return { hit: best, available: true }
+      scores.set(c.id, dot)
+    })
+    return scores
   } catch {
-    return { hit: null, available: false }
+    return null
   }
 }
