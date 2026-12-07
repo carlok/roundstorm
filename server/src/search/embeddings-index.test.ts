@@ -18,11 +18,25 @@ let server: Server
 const asked: string[] = []
 const inputs: number[] = []
 let probes = 0
+/**
+ * Requests to close the connection on with no answer, as a stale keep-alive
+ * socket does: `end` closes it (undici's "other side closed"), `reset` sends a
+ * TCP RST (ECONNRESET, what Windows CI saw).
+ */
+const drop = { models: 0, embeddings: 0 }
+let dropHow: 'end' | 'reset' = 'end'
+let dropped = 0
 const vecFor = (t: string) => [/bearing/i.test(t) ? 1 : 0, /pump/i.test(t) ? 1 : 0, 0.1]
 
 before(async () => {
   server = createServer((req, res) => {
-    if (req.url?.endsWith('/models')) { probes++; res.end('{"data":[]}'); return }
+    const path = req.url?.endsWith('/models') ? 'models' : 'embeddings'
+    if (drop[path] > 0) {
+      drop[path]--; dropped++
+      if (dropHow === 'reset') req.socket.resetAndDestroy(); else req.socket.destroy()
+      return
+    }
+    if (path === 'models') { probes++; res.end('{"data":[]}'); return }
     let body = ''
     req.on('data', d => { body += d })
     req.on('end', () => {
@@ -114,4 +128,63 @@ test('de-duplication embeds each position once, and probes the embedder once', a
   await nearest('a different worn bearing', positions, 0.7)
   assert.deepEqual(inputs, [1], 'the positions were embedded again')
   assert.equal(probes, 1, 'reachability was probed on every call')
+})
+
+const positions = [{ id: 'b', text: 'a worn bearing' }, { id: 'p', text: 'a loud pump' }]
+
+// A stalled event loop lets the embedder close an idle connection that fetch
+// still holds, and the next request goes down it (a flake on Windows CI, where
+// slow synchronous SQLite writes stall the loop for seconds).
+test('a connection the embedder drops once is retried, not taken for an embedder that is down', async () => {
+  try {
+    for (const how of ['end', 'reset'] as const) {
+      for (const where of ['models', 'embeddings'] as const) {
+        resetEmbeddingCachesForTest()
+        dropHow = how
+        dropped = 0
+        drop[where] = 1
+        const r = await nearest('the bearing again', positions, 0.7)
+        assert.equal(dropped, 1, `the ${where} request was not dropped`)
+        assert.equal(r.available, true, `one ${how} on the ${where} request read as no embedder`)
+        assert.equal(r.hit?.id, 'b')
+      }
+    }
+  } finally {
+    dropHow = 'end'
+  }
+})
+
+test('a connection dropped twice running is taken as an embedder that is down', async () => {
+  for (const where of ['models', 'embeddings'] as const) {
+    resetEmbeddingCachesForTest()
+    dropped = 0
+    drop[where] = 5
+    try {
+      assert.equal((await nearest('the bearing again', positions, 0.7)).available, false)
+      assert.equal(dropped, 2, `the ${where} request should be sent twice, no more`)
+    } finally {
+      drop[where] = 0
+    }
+  }
+  resetEmbeddingCachesForTest()
+})
+
+test('a refused connection is an embedder that is down, and is not asked again', async t => {
+  // A port that was just free: connecting is refused, where port 9 would be
+  // turned away by fetch itself as a "bad port" before any connection.
+  const closed = createServer()
+  await new Promise<void>(r => closed.listen(0, '127.0.0.1', r))
+  const port = (closed.address() as any).port
+  await new Promise(r => closed.close(r))
+  const url = process.env.ROUNDSTORM_EMBED_URL
+  process.env.ROUNDSTORM_EMBED_URL = `http://127.0.0.1:${port}/v1`
+  resetEmbeddingCachesForTest()
+  const fetches = t.mock.method(globalThis, 'fetch')
+  try {
+    assert.equal((await nearest('the bearing again', positions, 0.7)).available, false)
+    assert.equal(fetches.mock.callCount(), 1, 'a refused probe was sent again')
+  } finally {
+    process.env.ROUNDSTORM_EMBED_URL = url
+    resetEmbeddingCachesForTest()
+  }
 })
