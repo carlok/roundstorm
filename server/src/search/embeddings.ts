@@ -71,12 +71,39 @@ export async function embedderStatus(): Promise<EmbedderStatus> {
 let probed: { url: string; at: number; ok: boolean } | null = null
 const PROBE_TTL_MS = 15_000
 
+/**
+ * fetch, sent once more if the connection drops before any answer comes back.
+ *
+ * fetch keeps the connection to the embedder open between requests. node:sqlite
+ * is synchronous, so a burst of writes on a slow disk can stall the event loop
+ * for seconds, past the embedder's keep-alive. The next request then goes down a
+ * pooled socket the embedder is closing at that moment, and fails with
+ * ECONNRESET or "other side closed" although the embedder is up. That one
+ * failure read as "no embedder", and a turn recalled the newest cards instead of
+ * the nearest. Retrying once opens a fresh connection. A refused connection, a
+ * timeout or an HTTP error is a real answer and is not retried; the retry shares
+ * the first attempt's signal, so it cannot extend a timeout.
+ */
+async function fetchEmbedder(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init)
+  } catch (e) {
+    if (!droppedConnection(e)) throw e
+    return await fetch(url, init)
+  }
+}
+
+/** A TCP reset, and undici's "other side closed" for a socket that ended. */
+const DROPPED = new Set(['ECONNRESET', 'UND_ERR_SOCKET'])
+const droppedConnection = (e: unknown) =>
+  DROPPED.has(String((e as { cause?: { code?: unknown } } | null)?.cause?.code))
+
 async function reachable(): Promise<boolean> {
   const url = baseUrl()
   if (probed && probed.url === url && Date.now() - probed.at < PROBE_TTL_MS) return probed.ok
   let ok = false
   try {
-    const res = await fetch(`${url}/models`, { signal: AbortSignal.timeout(2000) })
+    const res = await fetchEmbedder(`${url}/models`, { signal: AbortSignal.timeout(2000) })
     ok = res.ok
   } catch {
     ok = false
@@ -119,7 +146,7 @@ export function resetEmbeddingCachesForTest() {
 }
 
 async function embed(texts: string[]): Promise<Float32Array[]> {
-  const res = await fetch(`${baseUrl()}/embeddings`, {
+  const res = await fetchEmbedder(`${baseUrl()}/embeddings`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model: embedModel(), input: texts }),
