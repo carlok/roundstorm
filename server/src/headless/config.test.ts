@@ -109,6 +109,10 @@ test('the shipped examples are valid', () => {
   // They are the documentation; if they stop parsing, the docs are wrong.
   assert.ok(parseExperiment(readFileSync('examples/conclave.jsonc', 'utf8')).agents.length >= 2)
   assert.equal(parseExperiments(readFileSync('examples/personas.jsonl', 'utf8'), true).length, 2)
+  const open = parseExperiment(readFileSync('examples/open-conversation.jsonc', 'utf8'))
+  assert.equal(open.mode, 'open')
+  assert.equal(open.question, '')
+  assert.equal(open.rounds, 30)
 })
 
 // --- a config that is accepted and quietly ignored is worse than one that is refused ---
@@ -222,4 +226,33 @@ test('every experiment example in the docs and the in-app sample validates', asy
   assert.ok(lit, 'the in-app sample moved; update this test')
   assert.doesNotThrow(() => parseExperiment(lit![1].replace(/…/g, 'x'), known), 'the in-app sample no longer validates')
   assert.ok(found.length >= 1, 'no experiment example found in the docs; the scan itself may be broken')
+})
+
+// --- open conversation ---
+
+test('an open conversation needs no question, and defaults to taking turns unsealed', () => {
+  const two = [{ name: 'A', persona: 'skeptic', brain: 'claude' }, { name: 'B', persona: 'skeptic', brain: 'claude' }]
+  const cfg = parseExperiment(JSON.stringify({ room: { name: 'R' }, agents: two, mode: 'open', rounds: 50 }))
+  assert.equal(cfg.mode, 'open')
+  assert.equal(cfg.question, '')
+  assert.equal(cfg.style, 'pingpong')
+  assert.equal(cfg.sealedOpening, false)
+  assert.equal(cfg.rounds, 50)
+
+  const line = parseExperiment(JSON.stringify({ room: { name: 'R' }, agents: two, mode: 'open', question: ' Hi. ' }))
+  assert.equal(line.question, 'Hi.')
+})
+
+test('an open conversation refuses what it cannot honour, saying why', () => {
+  const two = [{ name: 'A', persona: 'skeptic', brain: 'claude' }, { name: 'B', persona: 'skeptic', brain: 'claude' }]
+  const open = (over: Record<string, unknown>) =>
+    () => parseExperiment(JSON.stringify({ room: { name: 'R' }, agents: two, mode: 'open', ...over }))
+  assert.throws(open({ rounds: 51 }), /between 1 and 50/)
+  assert.throws(open({ style: 'parallel' }), /"style" must be "pingpong"/)
+  assert.throws(open({ sealedOpening: true }), /"sealedOpening" must be false/)
+  assert.throws(open({ question: 7 }), /"question" must be a string/)
+  assert.throws(open({ agents: two.slice(0, 1) }), /needs at least two agents/)
+  // Other modes keep their limit and their question.
+  assert.throws(() => parseExperiment(withMinimal({ rounds: 21 })), /between 1 and 20/)
+  assert.throws(() => parseExperiment(withMinimal({ question: '' })), /"question" is required/)
 })

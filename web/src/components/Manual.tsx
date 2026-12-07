@@ -25,7 +25,7 @@ export function Manual({ onClose }: { onClose: () => void }) {
           <nav className="manual-nav">
             {([
               ['start', 'Getting started'],
-              ['modes', 'The six modes'],
+              ['modes', 'The seven modes'],
               ['rounds', 'Rounds & styles'],
               ['reading', 'Reading a discussion'],
               ['access', 'What agents may do'],
@@ -156,6 +156,26 @@ const Modes = () => (
         Use it when you want one answer you can act on — "give me the single
         architecture you all agree is best". Expect it to cost more than
         Deliberation, because negotiating takes rounds.
+      </p>
+    </Mode>
+
+    <Mode name="Open conversation" tag="no question">
+      <p>
+        No question and no goal. Each agent is told its name, who it is talking
+        to, and that there is no task; nothing else goes in the prompt. No
+        persona, ledger, memory, round count or output format. They take turns
+        in a fixed order, and each round every participant speaks once. Rounds go
+        up to 50.
+      </p>
+      <p>
+        The opening line is optional. Leave it empty and they start with nothing
+        but each other. There is no result card: the transcript is the outcome.
+        Save it from the palette as Markdown or JSON.
+      </p>
+      <p className="manual-aside">
+        Use it to see where two models take a conversation when nobody steers it.
+        Use a fresh room. Anything already said in the room is part of the
+        conversation they continue.
       </p>
     </Mode>
   </>

@@ -6,7 +6,7 @@
  * model call is billed.
  */
 import type { Mode, Style, Tier } from '../types.ts'
-import { TIER_ORDER, isTier } from '../types.ts'
+import { TIER_ORDER, isTier, maxRounds } from '../types.ts'
 
 export interface AgentSpec {
   name: string
@@ -32,7 +32,7 @@ export interface ExperimentConfig {
   sealedOpening?: boolean
 }
 
-const MODES: Mode[] = ['brainstorm', 'critique', 'deliberation', 'consensus', 'research_plan', 'conclave']
+const MODES: Mode[] = ['brainstorm', 'critique', 'deliberation', 'consensus', 'research_plan', 'conclave', 'open']
 const STYLES: Style[] = ['parallel', 'pingpong']
 
 /**
@@ -152,8 +152,18 @@ export function validateExperiment(raw: unknown, known: KnownNames = {}): Experi
   const c = raw as Record<string, unknown>
   rejectUnknownKeys(c, TOP_KEYS, '')
 
+  const mode = c.mode === undefined ? 'deliberation' : c.mode
+  if (!MODES.includes(mode as Mode)) {
+    fail(`"mode" must be one of ${MODES.join(', ')} (got ${JSON.stringify(mode)})`)
+  }
+  const open = mode === 'open'
+
+  // An open conversation has no question; a line given anyway is said first.
+  if (c.question !== undefined && typeof c.question !== 'string') {
+    fail(`"question" must be a string (got ${JSON.stringify(c.question)})`)
+  }
   const question = typeof c.question === 'string' ? c.question.trim() : ''
-  if (!question) fail('"question" is required and must be a non-empty string')
+  if (!question && !open) fail('"question" is required and must be a non-empty string')
 
   const room = c.room as Record<string, unknown> | undefined
   if (room && typeof room === 'object') rejectUnknownKeys(room, ROOM_KEYS, 'room')
@@ -176,19 +186,19 @@ export function validateExperiment(raw: unknown, known: KnownNames = {}): Experi
     seen.add(a.name)
   }
 
-  const mode = c.mode === undefined ? 'deliberation' : c.mode
-  if (!MODES.includes(mode as Mode)) {
-    fail(`"mode" must be one of ${MODES.join(', ')} (got ${JSON.stringify(mode)})`)
-  }
-
-  const style = c.style === undefined ? 'parallel' : c.style
+  const style = c.style === undefined ? (open ? 'pingpong' : 'parallel') : c.style
   if (!STYLES.includes(style as Style)) {
     fail(`"style" must be "parallel" or "pingpong" (got ${JSON.stringify(style)})`)
   }
+  // Said rather than quietly overridden: the file is meant to describe the run.
+  if (open && style !== 'pingpong') {
+    fail('"mode": "open" takes turns, so "style" must be "pingpong" or left out')
+  }
 
+  const max = maxRounds(mode as Mode)
   const roundsRaw = c.rounds === undefined ? 3 : c.rounds
-  if (typeof roundsRaw !== 'number' || !Number.isInteger(roundsRaw) || roundsRaw < 1 || roundsRaw > 20) {
-    fail(`"rounds" must be a whole number between 1 and 20 (got ${JSON.stringify(roundsRaw)})`)
+  if (typeof roundsRaw !== 'number' || !Number.isInteger(roundsRaw) || roundsRaw < 1 || roundsRaw > max) {
+    fail(`"rounds" must be a whole number between 1 and ${max} (got ${JSON.stringify(roundsRaw)})`)
   }
   const rounds = roundsRaw as number
 
@@ -197,10 +207,16 @@ export function validateExperiment(raw: unknown, known: KnownNames = {}): Experi
   if (mode === 'conclave' && agents.length < 2) {
     fail('"mode": "conclave" needs at least two agents — one cannot reach unanimity alone')
   }
+  if (open && agents.length < 2) {
+    fail('"mode": "open" needs at least two agents — a conversation needs someone to talk to')
+  }
 
   // `!!"false"` is true, so `"sealedOpening": "false"` used to turn sealing ON.
   if (c.sealedOpening !== undefined && typeof c.sealedOpening !== 'boolean') {
     fail(`"sealedOpening" must be true or false (got ${JSON.stringify(c.sealedOpening)})`)
+  }
+  if (open && c.sealedOpening === true) {
+    fail('"mode": "open" has no positions to seal, so "sealedOpening" must be false or left out')
   }
   const project = optionalString(c.project, 'project')
   const workingDir = optionalString(c.workingDir, 'workingDir')
@@ -214,7 +230,7 @@ export function validateExperiment(raw: unknown, known: KnownNames = {}): Experi
     mode: mode as Mode,
     rounds,
     style: style as Style,
-    sealedOpening: c.sealedOpening === undefined ? true : (c.sealedOpening as boolean),
+    sealedOpening: c.sealedOpening === undefined ? !open : (c.sealedOpening as boolean),
   }
 }
 

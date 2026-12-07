@@ -220,3 +220,12 @@ test('without a limit every experiment still runs, and the spend is reported', a
   assert.equal(spentUsd, 0.2)
   assert.equal(pricedTurns, 2)
 })
+
+test('an open conversation has no card to report: it succeeds when someone spoke', () => {
+  const open = (over: Partial<RunOutcome> = {}) => baseOutcome({ card: null, open: true, ...over })
+  assert.equal(exitCodeFor(open()), 0, 'an open conversation was reported as broken for having no card')
+  assert.equal(exitCodeFor(open({ messages: 0 })), 3)
+  const text = renderOutcome(open())
+  assert.match(text, /transcript is the outcome/)
+  assert.doesNotMatch(text, /No result was produced/)
+})

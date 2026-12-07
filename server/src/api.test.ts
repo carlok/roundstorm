@@ -507,3 +507,72 @@ test('citing from a room with no parent, or whose parent is gone, is a 409', asy
   assert.equal((await post(`/api/rooms/${side.id}/cite`, { deliberationId: 'x' })).status, 409)
   assert.equal((await post('/api/rooms/missing/cite', { deliberationId: 'x' })).status, 404)
 })
+
+// --- open conversation ---
+
+/** Two agents, the fewest an open conversation takes. */
+function pair(name: string) {
+  const p = db.createProject(name)
+  const ids = ['one', 'two'].map(n => db.createAgent({
+    name: `${name}-${n}`, role: '', avatarColor: '#000', personaKey: 'skeptic',
+    personaExtra: '', brain: 'nonexistent-brain', model: 'm', tierCeiling: 'reasoning',
+  } as never).id)
+  return db.createRoom(p.id, name, 'room', ids, 'reasoning')
+}
+
+test('an open conversation starts with no question, and does not borrow the last message as one', async () => {
+  const r = pair('open-empty')
+  db.insertMessage({ roomId: r.id, authorType: 'human', body: 'An earlier question in this room' })
+  const humans = () => db.listMessages(r.id).filter(m => m.authorType === 'human').map(m => m.body)
+
+  // Parallel and sealed are what the sheet's hidden controls may still hold.
+  const res = await post(`/api/rooms/${r.id}/deliberations`,
+    { mode: 'open', rounds: 30, style: 'parallel', sealedOpening: true })
+  assert.equal(res.status, 200)
+  const d = await res.json()
+  assert.equal(d.mode, 'open')
+  assert.equal(d.question, '', 'the room\'s last message became the prompt')
+  assert.equal(d.rounds, 30)
+  assert.equal(d.style, 'pingpong')
+  assert.equal(d.sealedOpening, false)
+  assert.deepEqual(humans(), ['An earlier question in this room'], 'an empty opening line was posted')
+})
+
+test('an opening line, when given, is posted as the first thing said', async () => {
+  const r = pair('open-line')
+  const res = await post(`/api/rooms/${r.id}/deliberations`, { mode: 'open', rounds: 1, question: '  Hello, both.  ' })
+  assert.equal(res.status, 200)
+  assert.equal((await res.json()).question, 'Hello, both.')
+  assert.deepEqual(db.listMessages(r.id).filter(m => m.authorType === 'human').map(m => m.body), ['Hello, both.'])
+})
+
+test('the round limit follows the mode', async () => {
+  const deliberation = await post(`/api/rooms/${pair('limit-delib').id}/deliberations`, { question: 'Q?', rounds: 30 })
+  assert.equal(deliberation.status, 400)
+  assert.match((await deliberation.json()).error, /from 1 to 20/)
+  const open = await post(`/api/rooms/${pair('limit-open').id}/deliberations`, { mode: 'open', rounds: 51 })
+  assert.equal(open.status, 400)
+  assert.match((await open.json()).error, /from 1 to 50/)
+})
+
+test('an unknown mode is refused, and so is an open conversation with one agent', async () => {
+  const bad = await post(`/api/rooms/${pair('bad-mode').id}/deliberations`, { mode: 'chitchat', question: 'Q?' })
+  assert.equal(bad.status, 400)
+  assert.match((await bad.json()).error, /mode must be one of .*open/)
+  const inherited = await post(`/api/rooms/${pair('proto-mode').id}/deliberations`, { mode: 'toString', question: 'Q?' })
+  assert.equal(inherited.status, 400, 'an inherited property passed as a mode')
+
+  const r = room('open-alone')
+  const alone = await post(`/api/rooms/${r.id}/deliberations`, { mode: 'open', rounds: 2 })
+  assert.equal(alone.status, 400)
+  assert.match((await alone.json()).error, /at least two agents/)
+  assert.equal(db.activeDeliberation(r.id), undefined)
+})
+
+test('an open conversation has nothing to synthesise', async () => {
+  const r = pair('open-synth')
+  const d = await (await post(`/api/rooms/${r.id}/deliberations`, { mode: 'open', rounds: 1 })).json()
+  const res = await post(`/api/deliberations/${d.id}/synthesise`, {})
+  assert.equal(res.status, 409)
+  assert.match((await res.json()).error, /nothing to synthesise/)
+})

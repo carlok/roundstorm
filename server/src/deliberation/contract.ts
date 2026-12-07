@@ -127,6 +127,20 @@ Write your message in Markdown. Then end with one fenced JSON block describing i
 Do not repeat your message inside the block. Leave "memory" empty unless this is the final round.
 `.trim()
 
+/**
+ * An open conversation's turn is the message and nothing else: no stance, no
+ * claims, no positions, no memory. Asking for them would put the research
+ * framing back through the output format.
+ */
+export const OPEN_TURN_SCHEMA = {
+  type: 'object',
+  properties: {
+    body: { type: 'string', description: 'Your next message in the conversation, in Markdown.' },
+  },
+  required: ['body'],
+  additionalProperties: false,
+} as const
+
 export interface RawPositionOp {
   label: string | null
   title: string | null
@@ -182,6 +196,21 @@ export function coerceTurn(value: unknown, fallbackBody: string): ParsedTurn {
     memory: coerceMemory(v.memory),
     degraded,
     reason: degraded ? 'no claims extracted' : undefined,
+  }
+}
+
+/**
+ * An open conversation's turn. Never throws. Having no claims is the point here,
+ * so a turn is degraded only when there is no message at all.
+ */
+export function coerceOpenTurn(value: unknown, text: string): ParsedTurn {
+  const v = value && typeof value === 'object' ? value as Record<string, unknown> : {}
+  const body = (typeof v.body === 'string' && v.body.trim() ? v.body : text).trim()
+  return {
+    turn: { body: body || '(the agent returned nothing)', stance: 'propose', reply_to: null, claims: [] },
+    positionOps: [], memory: [],
+    degraded: !body,
+    reason: body ? undefined : 'empty body',
   }
 }
 

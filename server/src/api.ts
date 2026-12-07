@@ -19,7 +19,7 @@ import { compare, createExperiment, reportArm } from './deliberation/personalab.
 import { ConfigError, parseExperiment } from './headless/config.ts'
 import { setupExperiment } from './headless/run.ts'
 import type { Agent, Mode, Style, Tier } from './types.ts'
-import { TIER_ORDER, forkSeedBody, isTier } from './types.ts'
+import { TIER_ORDER, forkSeedBody, isTier, maxRounds } from './types.ts'
 import { daemonVersion, describeSettings, listenHost, listenPort, saveDir } from './settings.ts'
 
 export function makeApi() {
@@ -602,18 +602,30 @@ export function makeApi() {
     // junk, so this validates the default too rather than only the override.
     if (!isTier(tier)) return res.status(400).json({ error: `tier ${tierError.error}` })
 
-    const q = String(question).trim() || lastHumanMessage(room.id)
-    if (!q) return res.status(400).json({ error: 'ask a question first' })
+    // Checked, because every prompt and label is looked up by mode.
+    if (!Object.hasOwn(MODE_LABEL, mode)) {
+      return res.status(400).json({ error: `mode must be one of ${Object.keys(MODE_LABEL).join(', ')}` })
+    }
+    // An open conversation needs no question, and must not borrow the room's
+    // last message as one: "no prompt" has to mean none. A line typed into the
+    // sheet is the first thing said, nothing more.
+    const open = mode === 'open'
+    if (open && room.memberIds.length < 2) {
+      return res.status(400).json({ error: 'an open conversation needs at least two agents' })
+    }
+    const q = open ? String(question ?? '').trim() : String(question).trim() || lastHumanMessage(room.id)
+    if (!q && !open) return res.status(400).json({ error: 'ask a question first' })
 
     // Before the question is inserted below. Validating after it meant a rejected
     // request still left the room showing a question nobody was ever asked.
-    const n = roundsOrNull(rounds)
-    if (n === null) return res.status(400).json({ error: 'rounds must be a whole number from 1 to 20' })
+    const max = maxRounds(mode)
+    const n = roundsOrNull(rounds, max)
+    if (n === null) return res.status(400).json({ error: `rounds must be a whole number from 1 to ${max}` })
 
     // A question typed into the deliberation sheet has to land in the transcript
     // too, otherwise the room opens with agents answering something the record
     // never shows. Skip it when the question already is the last thing said.
-    if (q !== lastHumanMessage(room.id)) {
+    if (q && q !== lastHumanMessage(room.id)) {
       const asked = db.insertMessage({ roomId: room.id, authorType: 'human', body: q })
       db.logEvent('human.message', {
         roomId: room.id, payload: { messageId: asked.id, viaDeliberationSheet: true },
@@ -622,8 +634,9 @@ export function makeApi() {
     }
 
     const d = db.createDeliberation({
+      // Turns, one at a time and in the open: that is what a conversation is.
       roomId: room.id, mode: mode as Mode, rounds: n,
-      style: style as Style, sealedOpening: !!sealedOpening, status: 'running',
+      style: open ? 'pingpong' : style as Style, sealedOpening: !open && !!sealedOpening, status: 'running',
       currentRound: 0, question: q, tier: tier as Tier,
     })
     void startDeliberation(d)
@@ -644,6 +657,7 @@ export function makeApi() {
       'in-progress': 'already synthesising this one',
       'already-synthesised': 'this result was already written by a synthesiser',
       'no-such-deliberation': 'no such deliberation',
+      'open-conversation': 'an open conversation has no question, so there is nothing to synthesise',
     }
     res.status(status).json(outcome === 'started' ? { ok: true } : { error: message[outcome] })
   })
@@ -710,9 +724,9 @@ const isDirectory = (p: string): boolean => {
   try { return statSync(p).isDirectory() } catch { return false }
 }
 
-function roundsOrNull(v: unknown): number | null {
+function roundsOrNull(v: unknown, max = 20): number | null {
   const n = Number(v)
-  return Number.isInteger(n) && n >= 1 && n <= 20 ? n : null
+  return Number.isInteger(n) && n >= 1 && n <= max ? n : null
 }
 
 /** The deliberation a room's headline should be about: the live one, else the last. */
