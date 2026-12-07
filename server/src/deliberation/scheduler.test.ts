@@ -538,3 +538,76 @@ test('synthesis on demand refuses a running or unknown deliberation', () => {
   assert.equal(resynthesise('nope'), 'no-such-deliberation')
   cleanup()
 })
+
+// --- open conversation ---
+
+test('an open conversation alternates strictly, recalls and records nothing, and writes no card', async () => {
+  // Every brain hands back what a deliberation turn carries, so dropping it is
+  // something the scheduler has to do.
+  const { room: r, agents, stubs, cleanup } = room(['A', 'B'], n => ({
+    turn: (_c, i) => ({
+      body: `${n}-SAYS-${i}`, stance: 'object', reply_to: '',
+      claims: [{ text: 'a claim', basis: 'reasoned' }],
+      position_ops: [{ op: 'assert', label: '', title: `T-${n}-${i}`, note: 'n' }],
+      memory: [{ type: 'result', text: `remember ${n} ${i} for later` }],
+    }),
+  }))
+  // A kept card that any other mode would put in A's prompt.
+  const kept = db.proposeMemory({
+    agentId: agents[0].id, projectId: r.projectId, roomId: null, scope: 'project', type: 'result',
+    text: 'KEPT-CARD-TEXT from earlier work', sourceMessageId: null,
+  })
+  db.setMemoryStatus(kept.id, 'accepted')
+
+  // Stored as parallel and sealed on purpose: the API never writes that for an
+  // open conversation, and the scheduler must not act on it if a row says so.
+  const d = deliberation(r.id, { mode: 'open', rounds: 3, style: 'parallel', sealedOpening: true, question: '' })
+  await startDeliberation(d)
+  cleanup()
+
+  const said = db.listMessages(r.id).filter(m => m.deliberationId === d.id)
+  // A B A B A B: no rotation at round boundaries, so nobody speaks twice in a row.
+  assert.deepEqual(said.map(m => m.authorId),
+    [agents[0].id, agents[1].id, agents[0].id, agents[1].id, agents[0].id, agents[1].id])
+  assert.deepEqual(said.map(m => m.body), ['A-SAYS-0', 'B-SAYS-0', 'A-SAYS-1', 'B-SAYS-1', 'A-SAYS-2', 'B-SAYS-2'])
+  for (const m of said) {
+    assert.equal(m.authorType, 'agent')
+    assert.equal(m.stance, null)
+    assert.deepEqual(m.claims, [])
+    assert.equal(m.degraded, false)
+    assert.equal(m.sealed, false)
+  }
+
+  // Taking turns means each speaker saw the one before, within the round too.
+  const a = stubs.get('A')!.calls, b = stubs.get('B')!.calls
+  assert.equal(a.length + b.length, 6, 'a seventh call means a synthesiser ran')
+  assert.equal(a[0].userPrompt, 'The conversation has not started yet. You go first.')
+  assert.match(b[0].userPrompt, /### A-\d+\nA-SAYS-0/)
+  assert.match(a[1].userPrompt, /### B-\d+\nB-SAYS-0\n[\s\S]*Your turn, A-\d+\./)
+  for (const c of [...a, ...b]) {
+    assert.match(c.systemPrompt, /There is no task, no topic and no goal\./)
+    assert.doesNotMatch(c.systemPrompt + c.userPrompt, /KEPT-CARD-TEXT|Research question|ledger|position_ops/i)
+  }
+
+  assert.equal(db.listResults(r.id).length, 0, 'an open conversation has no result card')
+  assert.equal(db.listPositions(r.id).length, 0, 'an open conversation opened positions')
+  assert.equal(db.listMemory({ agentId: agents[0].id, status: 'proposed' }).length, 0)
+  assert.equal(db.listMemory({ agentId: agents[1].id, status: 'proposed' }).length, 0)
+  assert.equal(db.listMemory({ agentId: agents[0].id, status: 'accepted' })[0].lastUsed, null,
+    'the kept card was marked as recalled')
+  const started = db.listEvents(r.id).filter(e => e.type === 'turn.started')
+  assert.equal(started.length, 6)
+  assert.ok(started.every(e => !(e.payload as { memory?: unknown }).memory))
+  // The turn inspector reads the outcome from this log line, so a stance or a
+  // claim count here shows up as deliberation vocabulary under an open turn.
+  const completed = db.listEvents(r.id).filter(e => e.type === 'turn.completed')
+  assert.equal(completed.length, 6)
+  for (const e of completed) {
+    const p = e.payload as { stance?: unknown; claims?: unknown }
+    assert.equal(p.stance, null)
+    assert.equal(p.claims, undefined)
+  }
+
+  assert.equal(db.getDeliberation(d.id)?.status, 'complete')
+  assert.equal(resynthesise(d.id), 'open-conversation')
+})

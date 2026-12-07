@@ -616,7 +616,9 @@ export function App() {
             // Start stays a separate, deliberate act. The file's mode, rounds
             // and style come with it — dropping them made the run silently
             // different from the experiment that was loaded.
-            setDraft(d.question)
+            // An open conversation's line goes in the sheet as its opening line,
+            // not in the composer, where sending it would start a topic.
+            if (d.mode !== 'open') setDraft(d.question)
             setPreset(d)
             setSheet(true)
           }}

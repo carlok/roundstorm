@@ -25,6 +25,8 @@ export interface RunOutcome {
   pricedTurns: number
   failedTurns: number
   ms: number
+  /** An open conversation, which produces a transcript and never a card. */
+  open?: boolean
 }
 
 /**
@@ -107,7 +109,8 @@ export async function runExperiment(
   onProgress(`cast: ${agents.map(a => `${a.name}/${a.brain}`).join(', ')}`)
 
   // The question belongs in the transcript, same as it would from the interface.
-  db.insertMessage({ roomId: room.id, authorType: 'human', body: cfg.question })
+  // An open conversation may have none, and then nothing is said before it starts.
+  if (cfg.question) db.insertMessage({ roomId: room.id, authorType: 'human', body: cfg.question })
 
   const deliberation = db.createDeliberation({
     roomId: room.id,
@@ -139,6 +142,7 @@ export async function runExperiment(
     // separately stops a run that half-failed from looking like a clean result.
     failedTurns: messages.filter(m => m.authorType === 'system' && !isResultBody(m.body)).length,
     ms: Date.now() - started,
+    open: deliberation.mode === 'open',
   }
 }
 
@@ -163,6 +167,7 @@ export function renderOutcome(o: RunOutcome): string {
       + (o.failedTurns ? ` · ${o.failedTurns} turn(s) failed` : ''),
     '',
   ].join('\n')
+  if (o.open) return head + '_An open conversation has no result card: the transcript is the outcome._\n'
   return o.card ? head + renderCard(o.card, nameOf) : head + '_No result was produced._\n'
 }
 
@@ -175,6 +180,8 @@ export function renderOutcome(o: RunOutcome): string {
  * promised convergence.
  */
 export function exitCodeFor(o: RunOutcome): number {
+  // No card is expected, so the only failure is a conversation nobody spoke in.
+  if (o.open) return o.messages === 0 ? 3 : 0
   if (!o.card) return 3
   // Nobody spoke. Whatever else was produced, that is a broken run, not a
   // conclusion: a missing brain leaves no visible failure, so counting failed
@@ -284,7 +291,7 @@ export async function runBatch(
       spentUsd += outcome.costUsd
       pricedTurns += outcome.pricedTurns
     }
-    say(`${levelLabel(outcome.card)} — ${outcome.messages} turns, ${Math.round(outcome.ms / 1000)}s`)
+    say(`${outcome.open ? 'open conversation' : levelLabel(outcome.card)} — ${outcome.messages} turns, ${Math.round(outcome.ms / 1000)}s`)
     worst = Math.max(worst, exitCodeFor(outcome))
   }
   return { outcomes, worst, spentUsd: Number(spentUsd.toFixed(4)), pricedTurns }

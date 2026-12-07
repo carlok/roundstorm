@@ -22,7 +22,7 @@ export const TIER_LABEL: Record<Tier, string> = {
   full: 'Full local',
 }
 
-export type Mode = 'brainstorm' | 'critique' | 'deliberation' | 'consensus' | 'research_plan' | 'conclave'
+export type Mode = 'brainstorm' | 'critique' | 'deliberation' | 'consensus' | 'research_plan' | 'conclave' | 'open'
 export type Style = 'parallel' | 'pingpong'
 
 export type Stance = 'propose' | 'support' | 'object' | 'refine' | 'question' | 'concede' | 'endorse'
@@ -183,6 +183,13 @@ export type ConsensusLevel =
  * started at "3 rounds" still has room to negotiate. Pure, so the UI can show it.
  */
 export const conclaveCap = (rounds: number | null | undefined): number => Math.max(4, rounds ?? 8)
+
+/**
+ * The most rounds a run may ask for. An open conversation's round is one short
+ * message from each participant, so 20 of them is not long enough to see where
+ * a conversation drifts. Pure, so the UI can show it.
+ */
+export const maxRounds = (mode: string | null | undefined): number => mode === 'open' ? 50 : 20
 
 export const LEVEL_LABEL: Record<ConsensusLevel, string> = {
   strong_consensus: 'Strong consensus',

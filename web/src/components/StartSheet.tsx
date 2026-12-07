@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import type { Agent, ModeInfo, Room } from '../types.ts'
 import { Avatar } from './Avatar.tsx'
+import { maxRounds } from '../../../server/src/types.ts'
+import { canStart, startBody } from '../lib/startSheet.ts'
 
 /** One sheet, sensible defaults, no schema editing (plan §2.5). */
 /** What an experiment file asked for, when the sheet was opened by loading one. */
@@ -9,6 +11,8 @@ export interface StartPreset {
   rounds?: number
   style?: 'parallel' | 'pingpong'
   sealedOpening?: boolean
+  /** The file's question; for an open conversation, its opening line. */
+  question?: string
 }
 
 export function StartSheet({ room, roster, modes, lastQuestion, preset, onStart, onClose }: {
@@ -35,46 +39,63 @@ export function StartSheet({ room, roster, modes, lastQuestion, preset, onStart,
   // Prefilled rather than left blank with a note saying the blank means
   // something. If you already typed the question into the composer, it is here;
   // if you did not, this is the only place you need to type it.
-  const [question, setQuestion] = useState(lastQuestion)
+  // Not for an open conversation, whose whole premise is that nobody set a topic.
+  const [question, setQuestion] = useState(preset?.mode === 'open' ? preset.question ?? '' : lastQuestion)
+
+  const open = mode === 'open'
+  const max = maxRounds(mode)
+  const shownRounds = Math.min(rounds, max)
+  const pickMode = (next: string) => {
+    setMode(next)
+    // Leaving the room's last message prefilled would make it the opening line.
+    if (next === 'open' && question === lastQuestion) setQuestion('')
+  }
 
   const blurb = modes.find(m => m.key === mode)?.blurb ?? ''
   // Rough, but shown before the button because deliberations cost real time and
   // real money and the user deserves to see that up front (plan §2.5).
-  const turns = roster.length * rounds
-  const minutes = Math.round((turns * (style === 'parallel' ? 12 : 20)) / (style === 'parallel' ? roster.length : 1) / 60)
+  const turns = roster.length * shownRounds
+  const parallel = style === 'parallel' && !open
+  const minutes = Math.round((turns * (parallel ? 12 : 20)) / (parallel ? roster.length : 1) / 60)
 
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet" onClick={e => e.stopPropagation()}>
-        <h2>New deliberation</h2>
+        <h2>{open ? 'New open conversation' : 'New deliberation'}</h2>
 
         <label className="field">
-          <span>Question</span>
+          <span>{open ? 'Opening line (optional)' : 'Question'}</span>
           <textarea
             autoFocus rows={4} value={question} onChange={e => setQuestion(e.target.value)}
-            placeholder="What should they argue about? Give it a question with two defensible answers."
+            placeholder={open
+              ? 'Leave it empty and they start with nothing but each other.'
+              : 'What should they argue about? Give it a question with two defensible answers.'}
           />
           <small>
-            {lastQuestion
-              ? 'Taken from your last message. Edit it, or replace it entirely.'
-              : 'You do not need to send anything first — this is the question they get.'}
+            {open
+              ? 'Anything here is posted as your message before the first turn. Empty means no prompt at all.'
+              : lastQuestion
+                ? 'Taken from your last message. Edit it, or replace it entirely.'
+                : 'You do not need to send anything first — this is the question they get.'}
           </small>
         </label>
 
         <label className="field">
           <span>Mode</span>
-          <select value={mode} onChange={e => setMode(e.target.value)}>
+          <select value={mode} onChange={e => pickMode(e.target.value)}>
             {modes.map(m => <option key={m.key} value={m.key}>{m.label}</option>)}
           </select>
           <small>{blurb}</small>
         </label>
 
         <label className="field">
-          <span>Rounds — {rounds}</span>
-          <input type="range" min={1} max={20} value={rounds}
+          <span>Rounds — {shownRounds}</span>
+          <input type="range" min={1} max={max} value={shownRounds}
                  onChange={e => setRounds(Number(e.target.value))} />
+          {open && <small>Each round, every participant speaks once, always in the same order.</small>}
         </label>
 
+        {!open && <>
         <div className="field">
           <span>Discussion style</span>
           <div className="radios">
@@ -98,6 +119,7 @@ export function StartSheet({ room, roster, modes, lastQuestion, preset, onStart,
           </label>
           <small>Each participant commits a position before seeing anyone else's. Reduces anchoring.</small>
         </div>
+        </>}
 
         <div className="field">
           <span>Cast — {roster.length}</span>
@@ -118,8 +140,8 @@ export function StartSheet({ room, roster, modes, lastQuestion, preset, onStart,
           </span>
           <div>
             <button onClick={onClose}>Cancel</button>
-            <button className="primary" disabled={!question.trim()}
-                    onClick={() => onStart({ mode, rounds, style, sealedOpening, question })}>
+            <button className="primary" disabled={!canStart({ mode, question })}
+                    onClick={() => onStart(startBody({ mode, rounds, style, sealedOpening, question }))}>
               Start
             </button>
           </div>

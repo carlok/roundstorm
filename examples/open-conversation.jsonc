@@ -1,0 +1,25 @@
+// An open conversation: two agents, no question and no goal. They take turns
+// talking about whatever they like, and the transcript is the result.
+//
+//   node dist-server/cli.mjs examples/open-conversation.jsonc --transcript --out open.md
+//
+// Each agent is told only its name, who it is talking to, and that there is no
+// task. The file format requires a persona, but an open conversation leaves it
+// out of the prompt.
+{
+  "project": "Open conversations",
+  "room": {
+    "name": "Claude and Claude",
+    "tier": "reasoning"          // no tools: nothing to do but talk
+  },
+
+  "agents": [
+    { "name": "Claude A", "persona": "outsider", "brain": "claude", "model": "claude-opus-5-5" },
+    { "name": "Claude B", "persona": "outsider", "brain": "claude", "model": "claude-opus-5-5" }
+  ],
+
+  "mode": "open",
+  // Each round, both speak once: 30 rounds is 60 messages. At most 50.
+  "rounds": 30
+  // "question": "..."  optional: posted as the first message. Leave it out for no prompt at all.
+}

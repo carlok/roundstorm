@@ -8,6 +8,8 @@
  *
  * Ping-pong: sequential within the round, speaking order rotated each round so
  * the same agent is not always last (the last speaker gets a free rebuttal).
+ * Not in an open conversation, where rotating would have one agent speak twice
+ * in a row at every other round boundary.
  *
  * Sealed opening: round 1 is written blind and revealed together.
  */
@@ -18,13 +20,13 @@ import { statSync } from 'node:fs'
 import * as db from '../db.ts'
 import { bus } from '../bus.ts'
 import { getAdapter, schemaFor } from '../adapters/registry.ts'
-import { composeContext } from './context.ts'
-import { recallMemory } from './memory.ts'
+import { composeContext, composeOpenContext } from './context.ts'
+import { recallMemory, type Recall } from './memory.ts'
 import { applyPositionOps } from './ledger.ts'
 import { runConclave } from './conclave.ts'
 import { synthesise } from './synthesis.ts'
 import { historyFor } from './history.ts'
-import { TURN_SCHEMA, coerceTurn, extractJson, stripJsonBlock } from './contract.ts'
+import { OPEN_TURN_SCHEMA, TURN_SCHEMA, coerceOpenTurn, coerceTurn, extractJson, stripJsonBlock } from './contract.ts'
 
 interface Running {
   deliberation: Deliberation
@@ -97,9 +99,10 @@ const resynthesising = new Set<string>()
  * the event stream.
  */
 export function resynthesise(id: string):
-    'started' | 'no-such-deliberation' | 'still-running' | 'already-synthesised' | 'in-progress' {
+    'started' | 'no-such-deliberation' | 'still-running' | 'already-synthesised' | 'in-progress' | 'open-conversation' {
   const d = db.getDeliberation(id)
   if (!d) return 'no-such-deliberation'
+  if (d.mode === 'open') return 'open-conversation'
   if (running.has(id) || d.status === 'running' || d.status === 'stopping') return 'still-running'
   if (resynthesising.has(id)) return 'in-progress'
   const existing = db.listResults(d.roomId).filter(c => c.deliberationId === id).at(-1)
@@ -163,15 +166,19 @@ export async function startDeliberation(deliberation: Deliberation) {
     // fallback card. Bounded by the turn deadline too, so a synthesiser that hangs
     // cannot leave the deliberation `running` for ever.
     const current = running.get(deliberation.id)?.controller.signal ?? controller.signal
-    // A plain timer rather than AbortSignal.timeout, whose timer does not keep
-    // the process alive: with nothing else pending, the process could exit while
-    // synthesis was still waiting on it.
-    const deadline = new AbortController()
-    const timer = setTimeout(() => deadline.abort(), TURN_TIMEOUT_MS)
-    try {
-      await synthesise(deliberation.id, AbortSignal.any([current, deadline.signal]), { conclave })
-    } finally {
-      clearTimeout(timer)
+    // An open conversation has no question, so there is no result to write: the
+    // transcript is the outcome.
+    if (deliberation.mode !== 'open') {
+      // A plain timer rather than AbortSignal.timeout, whose timer does not keep
+      // the process alive: with nothing else pending, the process could exit while
+      // synthesis was still waiting on it.
+      const deadline = new AbortController()
+      const timer = setTimeout(() => deadline.abort(), TURN_TIMEOUT_MS)
+      try {
+        await synthesise(deliberation.id, AbortSignal.any([current, deadline.signal]), { conclave })
+      } finally {
+        clearTimeout(timer)
+      }
     }
   } catch (err) {
     db.logEvent('deliberation.failed', {
@@ -224,7 +231,8 @@ async function runRounds(deliberationId: string, signal: AbortSignal) {
     db.updateDeliberation(d.id, { currentRound: round })
     emitDeliberation(d.id)
 
-    const sealed = d.sealedOpening && round === 1
+    // An open conversation has no positions to commit, so nothing to seal.
+    const sealed = d.sealedOpening && round === 1 && d.mode !== 'open'
 
     // Everything visible before this round starts. In parallel style this snapshot
     // is shared by every agent in the round; nothing produced now leaks backwards.
@@ -239,15 +247,17 @@ async function runRounds(deliberationId: string, signal: AbortSignal) {
 
     for (const a of speakers) setActivity(room.id, a.id, 'waiting', 'Waiting', round)
 
-    if (d.style === 'parallel') {
+    if (d.style === 'parallel' && d.mode !== 'open') {
       await Promise.all(speakers.map(async agent => {
         if (await runTurn({ agent, room, roster, deliberation: d, round, history: baseHistory, steers, sealed, signal })) {
           settled.add(agent.id)
         }
       }))
     } else {
-      // Rotate so the last-speaker advantage moves around.
-      const order = roster.slice(round % roster.length).concat(roster.slice(0, round % roster.length))
+      // Rotate so the last-speaker advantage moves around. Not in an open
+      // conversation: there it would make one agent speak twice in a row.
+      const shift = d.mode === 'open' ? 0 : round % roster.length
+      const order = roster.slice(shift).concat(roster.slice(0, shift))
         .filter(a => speakers.includes(a))
       for (const agent of order) {
         if (signal.aborted) break
@@ -373,8 +383,12 @@ export async function runTurn(args: {
     })
   }
 
-  const recall = await recallMemory(agent.id, room.projectId, deliberation.question)
-  const ctx = composeContext({
+  // An open conversation recalls nothing: remembered work is a frame too.
+  const open = deliberation.mode === 'open'
+  const recall: Recall = open
+    ? { cards: [], of: 0, by: 'all' }
+    : await recallMemory(agent.id, room.projectId, deliberation.question)
+  const ctx = open ? composeOpenContext({ agent, roster, history }) : composeContext({
     agent, room, roster, deliberation, round, history, steers,
     memory: recall.cards,
     schemaEnforced: adapter.schemaEnforced,
@@ -438,7 +452,7 @@ export async function runTurn(args: {
       model: agent.model,
       tier,
       workingDir: workspace.workingDir,
-      schema: schemaFor(adapter, TURN_SCHEMA),
+      schema: schemaFor(adapter, open ? OPEN_TURN_SCHEMA : TURN_SCHEMA),
     }, turnAbort.signal)) {
       if (ev.type === 'activity') setActivity(room.id, agent.id, 'thinking', ev.text, round)
       else if (ev.type === 'tool') {
@@ -513,8 +527,13 @@ export async function runTurn(args: {
 
   // Schema-enforced brains hand back an object. Prompted brains need extracting,
   // and either way coerceTurn guarantees something renderable.
-  const raw = structured ?? extractJson(text)
-  const parsed = coerceTurn(raw, stripJsonBlock(text))
+  //
+  // An open turn is only asked for JSON by a schema-enforcing brain, or by one
+  // that writes its own JSON instruction. Anything else wrote plain prose, and a
+  // brace in it is part of what was said.
+  const parsed = open
+    ? coerceOpenTurn(structured ?? (adapter.promptsOwnContract ? extractJson(text) : null), text)
+    : coerceTurn(structured ?? extractJson(text), stripJsonBlock(text))
 
   // An error that arrived alongside some text used to be discarded outright: the
   // three guards above all require `!text`, so a hard vendor failure plus one
@@ -541,7 +560,7 @@ export async function runTurn(args: {
     round,
     deliberationId: deliberation.id,
     sealed,
-    stance: parsed.turn.stance,
+    stance: open ? null : parsed.turn.stance,
     claims: parsed.turn.claims,
     degraded: parsed.degraded,
     brain: agent.brain,
@@ -550,11 +569,13 @@ export async function runTurn(args: {
     raw: JSON.stringify({ structured, text }).slice(0, 8_000),
   })
 
-  await applyPositionOps({
-    roomId: room.id, agent, ops: parsed.positionOps,
-    messageId: message.id, round, blind: sealed,
-    deliberationId: deliberation.id,
-  })
+  if (!open) {
+    await applyPositionOps({
+      roomId: room.id, agent, ops: parsed.positionOps,
+      messageId: message.id, round, blind: sealed,
+      deliberationId: deliberation.id,
+    })
+  }
 
   // Memory is proposed, never written silently — the human keeps or discards
   // every card from the inbox (plan §5.2).
@@ -574,8 +595,8 @@ export async function runTurn(args: {
   db.logEvent('turn.completed', {
     roomId: room.id, deliberationId: deliberation.id, agentId: agent.id,
     payload: {
-      round, messageId: message.id, stance: parsed.turn.stance,
-      claims: parsed.turn.claims.length, degraded: parsed.degraded,
+      round, messageId: message.id, stance: message.stance,
+      claims: open ? undefined : parsed.turn.claims.length, degraded: parsed.degraded,
       degradeReason: parsed.reason, costUsd, ms: Date.now() - started,
     },
   })

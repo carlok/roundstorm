@@ -68,6 +68,10 @@ Conclave. Deliberations end in a result card whose agreement level is *computed
 from the positions ledger*, so "two positions remain" and "conclave failed to
 reach consensus" are reported honestly rather than smoothed into agreement.
 
+There is also an **Open conversation**: no question and no goal. The agents take
+turns talking about whatever they like, and the prompt holds only their names
+and the transcript (`examples/open-conversation.jsonc`).
+
 ## Run it
 
 ```bash
@@ -389,7 +393,8 @@ Exit codes: `0` concluded · `2` no reliable conclusion, or a conclave that fail
 to converge · `3` the run itself broke (including a run in which nobody spoke) ·
 `1` bad usage or invalid config · `130` interrupted with Ctrl-C, which also stops
 the running deliberation and the brain processes. "Two competing positions remain"
-is a real answer and exits `0`.
+is a real answer and exits `0`. An open conversation has no conclusion, so it
+exits `0` when anyone spoke.
 
 **A config is checked strictly, because it is meant to describe an experiment
 exactly.** An unknown key is an error, with a suggestion (`"round"` → did you mean

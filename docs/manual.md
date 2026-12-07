@@ -33,7 +33,7 @@ number of rounds while you watch. You never copy anything between them.
 > twelve calls. On Haiku that is a few cents; on Opus it is dollars. Click any
 > agent to change its brain — LM Studio runs locally and costs nothing.
 
-## The six modes
+## The seven modes
 
 Modes differ in three things: what each round asks for, when it stops, and what
 the final report emphasises. Nothing else changes.
@@ -75,6 +75,22 @@ out, and shows the last proposal. That is a real result, not an error.
 
 Use it when you want one answer you can act on. Expect it to cost more than
 Deliberation, because negotiating takes rounds.
+
+### Open conversation: no question at all
+
+No question and no goal. Each agent is told its name, who it is talking to, and
+that there is no task. Nothing else goes in the prompt: no persona, no ledger,
+no memory, no round count and no output format. Any of those would give the
+agents a case to argue. They take turns in a fixed order, and each round every
+participant speaks once. Rounds go up to 50.
+
+The opening line is optional. Leave it empty and they start with nothing but
+each other; anything you write is posted as your message before the first turn.
+A message you send during the run reaches them as part of the conversation.
+There is no result card: the transcript is the outcome, and *Save this room as
+Markdown / JSON* keeps it. Start it in a fresh room, because anything already
+said in the room is part of the conversation they continue.
+`examples/open-conversation.jsonc` sets up two Claude agents for 30 rounds.
 
 ## Rounds and styles
 

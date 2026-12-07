@@ -23,6 +23,7 @@ export const MODE_LABEL: Record<Mode, string> = {
   consensus: 'Consensus',
   research_plan: 'Research Plan',
   conclave: 'Conclave',
+  open: 'Open conversation',
 }
 
 export const MODE_BLURB: Record<Mode, string> = {
@@ -32,6 +33,7 @@ export const MODE_BLURB: Record<Mode, string> = {
   consensus: 'Seek the strongest shared conclusion; state residual disagreement precisely.',
   research_plan: 'Turn the question into hypotheses, subproblems and experiments.',
   conclave: 'Do not finish until every participant endorses one position.',
+  open: 'No question and no goal: they take turns talking about whatever they like.',
 }
 
 /** Per-round instruction. Modes differ here, in termination, and in synthesis — nowhere else (plan §7). */
@@ -76,6 +78,10 @@ Prioritise by what would discriminate fastest between the live possibilities.`
       return `${common}
 You are in conclave: the room cannot finish until every participant endorses one position.
 Move toward a jointly endorsable statement, but do not endorse something you believe is wrong.`
+    // Not reached: an open conversation's turn is composed by composeOpenContext,
+    // which gives no per-round instruction at all.
+    case 'open':
+      return ''
   }
 }
 
@@ -209,6 +215,73 @@ If you are abandoning something you argued for earlier, set your stance to "conc
     .filter(s => s.trim()).join('\n\n---\n\n')
 
   return { systemPrompt, userPrompt, sections, omittedMessages: rendered.omitted }
+}
+
+/**
+ * A turn in an open conversation: who is talking, what has been said, and
+ * nothing else.
+ *
+ * Everything composeContext adds is a frame, and a frame steers: a research
+ * question, "disagree when you disagree", a ledger of positions, remembered
+ * cards, a round count, an output contract asking for claims. Two agents given
+ * any of that argue a case. Here they get their names, the fact that there is
+ * no task, and the transcript. Personas are left out for the same reason. A
+ * human who writes in shows up in the transcript like anyone else.
+ */
+export function composeOpenContext(args: {
+  agent: Agent
+  roster: Agent[]
+  history: Message[]
+  /** Characters of transcript allowed; defaults to HISTORY_BUDGET_CHARS. */
+  historyBudget?: number
+}): ComposedContext {
+  const { agent, roster, history } = args
+  const others = roster.filter(a => a.id !== agent.id).map(a => a.name)
+  const peers = others.length === 0 ? 'nobody else yet'
+    : others.length === 1 ? `${others[0]}, another AI`
+    : `${others.slice(0, -1).join(', ')} and ${others[others.length - 1]}, other AIs`
+  const systemPrompt = `You are ${agent.name}, an AI, in a conversation with ${peers}. `
+    + 'There is no task, no topic and no goal. Talk about whatever you like.'
+
+  const sections: { name: string; chars: number }[] = []
+  const add = (name: string, text: string) => {
+    if (text.trim()) sections.push({ name, chars: text.length })
+    return text
+  }
+  const rendered = renderConversation(history, roster, args.historyBudget ?? HISTORY_BUDGET_CHARS)
+  const transcript = add('transcript', rendered.text)
+  const instruction = add('instruction', transcript
+    ? `Your turn, ${agent.name}. Write only your own next message.`
+    : 'The conversation has not started yet. You go first.')
+
+  const userPrompt = [transcript, instruction].filter(s => s.trim()).join('\n\n---\n\n')
+  return { systemPrompt, userPrompt, sections, omittedMessages: rendered.omitted }
+}
+
+/**
+ * The transcript as a plain conversation: a name and what they said, oldest
+ * first. Over the budget the oldest messages go, with one line saying so, and
+ * the newest is always kept since it is what the agent is answering.
+ */
+export function renderConversation(history: Message[], roster: Agent[], budget: number): Rendered {
+  if (!history.length) return { text: '', omitted: 0 }
+  const nameOf = (m: Message) => {
+    if (m.authorType === 'human') return 'Human'
+    const from = m.authorType === 'system' ? forkSeedSource(m.body) : null
+    if (from != null) return `Context taken from ${from}`
+    return roster.find(a => a.id === m.authorId)?.name ?? 'Unknown'
+  }
+  const blocks = history.map(m => `### ${nameOf(m)}\n${m.body.trim()}\n`)
+  let used = blocks.reduce((n, b) => n + b.length + 1, 0)
+  let start = 0
+  while (used > budget && start < blocks.length - 1) used -= blocks[start++].length + 1
+
+  const lines = ['# The conversation so far', '']
+  if (start) {
+    lines.push(`[The first ${start} message${start === 1 ? ' is' : 's are'} not shown, to keep this prompt a manageable size.]`, '')
+  }
+  lines.push(...blocks.slice(start))
+  return { text: lines.join('\n'), omitted: start }
 }
 
 /**
