@@ -48,7 +48,7 @@
     "@vitejs/plugin-react": "^6.1.2",
     "concurrently": "^10.0.7",
     "esbuild": "^0.28.2",
-    "puppeteer-core": "^25.19.0",
+    "puppeteer-core": "^26.0.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.4.0"
