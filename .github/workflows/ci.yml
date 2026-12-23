@@ -17,7 +17,10 @@ jobs:
       # to see *which* combinations work.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # Intel for now: jobs for GitHub's arm64 Macs are often cancelled before
+        # they get a machine. Go back to macos-latest, here and in ui and rust,
+        # once https://github.com/actions/runner-images/issues/15291 is fixed.
+        os: [ubuntu-latest, macos-26-intel]
         # 22.16.0 is the floor: sqlite/node.ts imports backup() from node:sqlite,
         # which 22.13-22.15 lack (and 22.12 has no node:sqlite at all). A first
         # guess of 22.13 failed exactly here. Keep it in step with package.json
@@ -83,7 +86,7 @@ jobs:
   # actually hit. macOS only, because it drives the built bundle with Meta+K and
   # the runner ships Chrome at the path the test defaults to.
   ui:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -99,7 +102,7 @@ jobs:
   # bundle is still built and launched by hand before a release, since that is
   # where a blank window shows up.
   rust:
-    runs-on: macos-latest
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
